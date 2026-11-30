@@ -29,6 +29,9 @@ inline constexpr uint32_t ChunkMarker = 0x48535153U;  // "SQSH"
 inline constexpr uint32_t VersionV1 = 0x00010000U;    // Total Annihilation
 inline constexpr uint32_t VersionV2 = 0x00020000U;    // TA: Kingdoms
 inline constexpr uint16_t HeaderSize = 20;
+inline constexpr uint16_t HeaderV2Size = 32;
+inline constexpr uint16_t DirectoryV2Size = 20;
+inline constexpr uint16_t FileV2Size = 24;
 inline constexpr uint16_t DirectoryEntrySize = 9;
 inline constexpr uint16_t FileEntrySize = 9;
 inline constexpr uint16_t ChunkHeaderSize = 9;
@@ -76,6 +79,42 @@ struct FileEntry {
     uint8_t compression{};
 };
 
+// Version 2, TA: Kingdoms. Nothing is encrypted. The directory block and the
+// name block each sit at their own archive offset, stored as they are or as
+// one SQSH chunk. Offsets in a directory or file record are from the start
+// of the decoded directory block, names from the start of the decoded name
+// block, and a file's data from the start of the archive.
+struct HeaderV2 {
+    uint32_t marker{};
+    uint32_t version{};
+    uint32_t directory_offset{};
+    uint32_t directory_size{};
+    uint32_t names_offset{};
+    uint32_t names_size{};
+    uint32_t data_offset{};
+    uint32_t last78_offset{};
+};
+
+// The decoded directory block opens with the root's record.
+struct DirectoryV2 {
+    uint32_t name_offset{};
+    uint32_t first_directory{};
+    int32_t directory_count{};
+    uint32_t first_file{};
+    int32_t file_count{};
+};
+
+// A stored_size of zero is a file stored as it is; otherwise the file is one
+// SQSH chunk of that many bytes, header included.
+struct FileV2 {
+    uint32_t name_offset{};
+    uint32_t offset{};
+    uint32_t size{};
+    uint32_t stored_size{};
+    uint32_t date{};
+    uint32_t checksum{};
+};
+
 #pragma pack(pop)
 
 static_assert(sizeof(Header) == HeaderSize);
@@ -98,6 +137,13 @@ static_assert(offsetof(DirectoryEntry, type) == 8);
 static_assert(sizeof(FileEntry) == FileEntrySize);
 static_assert(offsetof(FileEntry, size) == 4);
 static_assert(offsetof(FileEntry, compression) == 8);
+static_assert(sizeof(HeaderV2) == HeaderV2Size);
+static_assert(offsetof(HeaderV2, directory_offset) == 8);
+static_assert(offsetof(HeaderV2, names_offset) == 16);
+static_assert(sizeof(DirectoryV2) == DirectoryV2Size);
+static_assert(offsetof(DirectoryV2, first_file) == 12);
+static_assert(sizeof(FileV2) == FileV2Size);
+static_assert(offsetof(FileV2, stored_size) == 12);
 static_assert(ChunkHeaderSize != SQSHHeaderSize);
 static_assert(VersionV1 != VersionV2);
 
@@ -153,8 +199,17 @@ inline constexpr std::size_t MutatorMaskWildcardLimit = 16;
 /// FoundEntry::mount of a match from the mutator layer.
 inline constexpr int MutatorLayerMount = -2;
 
+/// Which archive versions HpiArchive::open() accepts. Total Annihilation
+/// 3.1c mounts version 1 only, so that is what open() takes unless told
+/// otherwise.
+enum class ArchiveVersions : uint8_t {
+    v1,  ///< version 1, Total Annihilation
+    v2,  ///< version 2, TA: Kingdoms
+    any, ///< either
+};
+
 /// Where the chunks of one compressed file node are stored, from its
-/// decrypted chunk-size table.
+/// decrypted chunk-size table. A version 2 file is one chunk.
 struct ChunkTable {
     /// The file node the table belongs to.
     uint32_t node{};
@@ -243,6 +298,9 @@ struct ArchiveNode {
     uint32_t data_offset{};
     uint32_t size{};
     uint8_t compression{};
+    // Version 2 files: the bytes the file's one chunk occupies, zero for a
+    // stored file. Always zero in a version 1 archive.
+    uint32_t stored_size{};
     // Directories: children occupy nodes[first_child, first_child + child_count).
     uint32_t first_child{};
     uint32_t child_count{};
@@ -312,25 +370,34 @@ class HpiArchive {
 
     /// Validates an archive and resolves its decrypted directory block.
     ///
-    /// The archive must be HPI version 1 with the copyright trailer; the
-    /// directory is resolved into nodes() and the source is kept for reads.
+    /// A version 1 archive must end with the copyright trailer; a version 2
+    /// archive's trailer is not looked at. The directory is resolved into
+    /// nodes() and the source is kept for reads.
     ///
     /// @param source the archive's stored bytes; null is refused as not_found
+    /// @param accepted the versions taken; version 1 alone unless given
     /// @return the archive; or, at its archive offset, bad_signature for a
     ///         missing marker or copyright trailer, unsupported_version for
-    ///         a version other than 1, truncated for a directory block the
+    ///         a version not accepted, truncated for a directory block the
     ///         source cannot supply, limit_exceeded for a directory over 256
     ///         MiB, more than a million entries or nesting deeper than 128,
     ///         cycle for a directory reached twice, out_of_range for a node,
     ///         list, name or file record outside the directory block, or
-    ///         malformed for an unterminated name
-    [[nodiscard]] static base::bytes::Decoded<HpiArchive>
-    open(std::unique_ptr<ArchiveSource> source);
+    ///         malformed for an unterminated name, a negative count in a
+    ///         version 2 record or a version 2 block that fails to decode
+    [[nodiscard]] static base::bytes::Decoded<HpiArchive> open(
+        std::unique_ptr<ArchiveSource> source,
+        formats::hpi::ArchiveVersions accepted = formats::hpi::ArchiveVersions::v1
+    );
     /// Validates an archive held in memory, as open() does for any source.
     ///
     /// @param bytes the whole archive
+    /// @param accepted the versions taken; version 1 alone unless given
     /// @return the archive, or open()'s error
-    [[nodiscard]] static base::bytes::Decoded<HpiArchive> open(std::vector<uint8_t> bytes);
+    [[nodiscard]] static base::bytes::Decoded<HpiArchive> open(
+        std::vector<uint8_t> bytes,
+        formats::hpi::ArchiveVersions accepted = formats::hpi::ArchiveVersions::v1
+    );
     /// Releases the archive's source.
     ~HpiArchive();
 
@@ -346,6 +413,10 @@ class HpiArchive {
     HpiArchive(const HpiArchive&) = delete;
     HpiArchive& operator=(const HpiArchive&) = delete;
 
+    /// Returns the archive's version.
+    ///
+    /// @return formats::hpi::VersionV1 or formats::hpi::VersionV2
+    [[nodiscard]] uint32_t version() const noexcept;
     /// Lists every file record in stored depth-first order.
     ///
     /// Records a lookup can never reach (earlier duplicates, children of a
@@ -396,7 +467,8 @@ class HpiArchive {
     /// Copies a range of a file node's decoded bytes.
     ///
     /// Compressed entries are located through the decrypted chunk-size table
-    /// and decoded one 64 KiB block at a time.
+    /// and decoded one 64 KiB block at a time. A compressed entry of a
+    /// version 2 archive is one chunk, decoded whole for any range of it.
     ///
     /// @param index file node index
     /// @param position first decoded byte to copy
@@ -1459,9 +1531,13 @@ class AssetStore {
 /// The file stays open while the archive lives, for reads of its entries.
 ///
 /// @param path host path of the archive
+/// @param accepted the versions taken; version 1 alone unless given
 /// @return the archive; not_found when the file cannot be opened or its size
 ///         read, or HpiArchive::open()'s error
-[[nodiscard]] base::bytes::Decoded<HpiArchive> open_hpi_file(const std::filesystem::path& path);
+[[nodiscard]] base::bytes::Decoded<HpiArchive> open_hpi_file(
+    const std::filesystem::path& path,
+    formats::hpi::ArchiveVersions accepted = formats::hpi::ArchiveVersions::v1
+);
 
 /// Writes a loose file, replacing any previous content.
 ///

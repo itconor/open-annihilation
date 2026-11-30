@@ -30,6 +30,10 @@ if(BUILD_TESTING)
   add_executable(oa-hpi-read-node-test tests/read_node_test.cpp)
   target_link_libraries(oa-hpi-read-node-test PRIVATE oa-formats-hpi oa-options)
   add_test(NAME hpi-read-node COMMAND oa-hpi-read-node-test)
+  # Version 2 archives, as TA: Kingdoms writes them, built in memory.
+  add_executable(oa-hpi-v2-test tests/v2_test.cpp)
+  target_link_libraries(oa-hpi-v2-test PRIVATE oa-formats-hpi oa-formats-sqsh ZLIB::ZLIB oa-options)
+  add_test(NAME hpi-v2 COMMAND oa-hpi-v2-test)
   # A mod folder layered over a base folder reads as a copied install.
   add_executable(oa-hpi-layering-test tests/layering_test.cpp)
   target_link_libraries(oa-hpi-layering-test PRIVATE oa-formats-hpi oa-options)

@@ -9,7 +9,9 @@ core, SQSH payload transform and payload checksum produce exactly the bytes
 ## HPI version 1
 
 `oa::HpiArchive` accepts the `HAPI` marker and version `0x00010000`. Other HPI
-versions are rejected. The 20-byte little-endian header is plaintext. Its raw
+versions are rejected unless the code opening the archive asks for them (see
+[HPI version 2](#hpi-version-2)); the asset store never does, as 3.1c mounts
+version 1 only. The 20-byte little-endian header is plaintext. Its raw
 key byte is rotated left by two bits; every later encrypted byte is XORed with
 that key and the low byte of its absolute file position. A zero key leaves the
 archive plaintext.
@@ -57,6 +59,54 @@ slot and header, a compressed entry fills its buffer one decoded chunk at a
 time, and a stored entry that reads short is an error rather than
 zero-padded. Reads return `oa::base::bytes::Decoded` values: the bytes, or the
 error's code, archive offset and message; opening an archive still throws.
+
+## HPI version 2
+
+TA: Kingdoms writes version `0x00020000`. `HpiArchive::open` reads it when
+called with `ArchiveVersions::v2` or `ArchiveVersions::any`; `version()` tells
+which was opened. Nothing in the asset store mounts one yet.
+
+Nothing in a version 2 archive is encrypted. The 32-byte little-endian header
+is the marker and version, then the archive offset and stored size of the
+directory block, the same pair for the name block, the offset of the first
+file's data, and one more offset that is not read. Each block is stored as it
+is, or as one `SQSH` chunk when it opens with that marker; the retail
+archives store both as zlib chunks with the payload encoding flag set.
+
+The decoded directory block opens with the root's 20-byte record:
+
+| Offset | Size | Meaning |
+| ---: | ---: | --- |
+| 0 | 4 | name, an offset into the name block |
+| 4 | 4 | block offset of the first subdirectory record |
+| 8 | 4 | count of subdirectories |
+| 12 | 4 | block offset of the first file record |
+| 16 | 4 | count of files |
+
+A directory's subdirectory records sit together, as do its 24-byte file
+records:
+
+| Offset | Size | Meaning |
+| ---: | ---: | --- |
+| 0 | 4 | name, an offset into the name block |
+| 4 | 4 | archive offset of the file's data |
+| 8 | 4 | decoded size |
+| 12 | 4 | stored size, zero for a file stored as it is |
+| 16 | 4 | date (not read) |
+| 20 | 4 | checksum (not read) |
+
+A file with a stored size is one `SQSH` chunk of that many bytes, header
+included, however large the file; there is no chunk-size table and no 64 KiB
+limit. Its header must give the record's decoded size. Reading any range of
+such a file decodes the whole of it.
+
+`nodes()` lists a directory's files before its subdirectories. Names are
+looked up as in a version 1 archive. The same limits apply to the directory
+and name blocks (256 MiB each, stored and decoded), the entry count, nesting
+and entry size; a negative count, a record or name outside its block, a
+record reached twice and a block that fails to decode are refused while
+opening the archive. The copyright trailer, which the retail archives end
+with, is not looked at.
 
 ## PCX
 

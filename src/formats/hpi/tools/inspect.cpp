@@ -34,7 +34,7 @@ std::string lower(std::string text) {
 }
 
 int list(const char* path) {
-    const auto opened = oa::open_hpi_file(path);
+    const auto opened = oa::open_hpi_file(path, oa::formats::hpi::ArchiveVersions::any);
     if (!opened.ok()) {
         std::cerr << "oa-hpi-inspect: " << path << ": " << opened.error.message << '\n';
         return 1;

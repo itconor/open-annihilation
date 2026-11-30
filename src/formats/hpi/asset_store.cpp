@@ -2914,14 +2914,15 @@ int32_t AssetStore::read(ResourceFile* file, std::span<uint8_t> output) {
     return static_cast<int32_t>(copied);
 }
 
-base::bytes::Decoded<HpiArchive> open_hpi_file(const std::filesystem::path& path) {
+base::bytes::Decoded<HpiArchive>
+open_hpi_file(const std::filesystem::path& path, formats::hpi::ArchiveVersions accepted) {
     std::string reason;
     auto file = open_archive_file(path, reason);
     if (!file)
         return base::bytes::DecodeError{
             base::bytes::DecodeCode::not_found, 0, "cannot open HPI archive"
         };
-    return HpiArchive::open(std::move(file));
+    return HpiArchive::open(std::move(file), accepted);
 }
 
 int32_t write_loose_file(const std::filesystem::path& path, std::span<const uint8_t> bytes) {

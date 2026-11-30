@@ -312,6 +312,7 @@ bool match_wildcard(std::string_view name, std::string_view pattern) noexcept {
 struct HpiArchive::Impl {
     std::unique_ptr<ArchiveSource> source;
     uint64_t archive_size{};
+    uint32_t version{formats::hpi::VersionV1};
     uint8_t key{};
     std::vector<ArchiveNode> nodes;
 
@@ -335,14 +336,20 @@ struct HpiArchive::Impl {
 
     /// Validates the header and trailer and resolves the directory into nodes.
     ///
+    /// @param accepted the versions taken
     /// @return code none, or what is wrong with the archive and where
-    [[nodiscard]] DecodeError load() {
+    [[nodiscard]] DecodeError load(formats::hpi::ArchiveVersions accepted) {
+        using formats::hpi::ArchiveVersions;
         std::array<uint8_t, formats::hpi::HeaderSize> header{};
         if (source->read_at(0, header) != header.size() ||
             load_le32(header.data()) != formats::hpi::HeaderMarker)
             return DecodeError{DecodeCode::bad_signature, 0, "invalid HPI marker"};
-        if (load_le32(header.data() + offsetof(formats::hpi::Header, version)) !=
-            formats::hpi::VersionV1)
+        const uint32_t found = load_le32(header.data() + offsetof(formats::hpi::Header, version));
+        if (found == formats::hpi::VersionV2 && accepted != ArchiveVersions::v1) {
+            version = found;
+            return load_v2();
+        }
+        if (found != formats::hpi::VersionV1 || accepted == ArchiveVersions::v2)
             return DecodeError{
                 DecodeCode::unsupported_version,
                 offsetof(formats::hpi::Header, version),
@@ -384,12 +391,197 @@ struct HpiArchive::Impl {
         std::unordered_set<uint32_t> visited;
         if (const auto parsed = parse_directory(block, root, 0, visited, 0); failed(parsed))
             return parsed;
+        index_nodes();
+        return {};
+    }
+
+    /// Indexes the resolved nodes by path, for lookups.
+    void index_nodes() {
         parents.assign(nodes.size(), 0);
         index_paths(0, kFnvOffsetBasis);
         std::sort(paths.begin(), paths.end(), [](const IndexedPath& a, const IndexedPath& b) {
             return a.hash < b.hash || (a.hash == b.hash && a.node < b.node);
         });
         paths.shrink_to_fit();
+    }
+
+    /// Resolves a version 2 archive's directory and name blocks into nodes.
+    ///
+    /// @return code none, or what is wrong with the archive and where
+    [[nodiscard]] DecodeError load_v2() {
+        std::array<uint8_t, formats::hpi::HeaderV2Size> header{};
+        if (const std::size_t got = source->read_at(0, header); got != header.size())
+            return DecodeError{DecodeCode::truncated, got, "truncated HPI header"};
+        std::vector<uint8_t> directory;
+        std::vector<uint8_t> names;
+        if (const auto read = read_block_v2(
+                header, offsetof(formats::hpi::HeaderV2, directory_offset), directory
+            );
+            failed(read))
+            return read;
+        if (const auto read =
+                read_block_v2(header, offsetof(formats::hpi::HeaderV2, names_offset), names);
+            failed(read))
+            return read;
+        nodes.push_back(ArchiveNode{"", formats::hpi::EntryFlagDirectory});
+        std::unordered_set<uint32_t> visited;
+        if (const auto parsed = parse_directory_v2(directory, names, 0, 0, visited, 0);
+            failed(parsed))
+            return parsed;
+        index_nodes();
+        return {};
+    }
+
+    /// Reads the directory block or the name block of a version 2 archive,
+    /// decoding it when it is stored as a SQSH chunk.
+    ///
+    /// @param header the archive's 32-byte header
+    /// @param field header offset of the block's offset; its size follows
+    /// @param[out] block receives the decoded block
+    /// @return code none; or out_of_range, at the header field, for a block
+    ///         outside the archive, limit_exceeded for one over 256 MiB
+    ///         stored or decoded, truncated for one the source cannot supply,
+    ///         or malformed, at the block's offset, for a chunk that fails to
+    ///         decode
+    [[nodiscard]] DecodeError
+    read_block_v2(std::span<const uint8_t> header, std::size_t field, std::vector<uint8_t>& block) {
+        const uint32_t offset = load_le32(header.data() + field);
+        const uint32_t size = load_le32(header.data() + field + 4);
+        if (offset < formats::hpi::HeaderV2Size || offset > archive_size ||
+            size > archive_size - offset)
+            return DecodeError{DecodeCode::out_of_range, field, "invalid HPI block bounds"};
+        if (size > kMaxDirectorySize)
+            return DecodeError{
+                DecodeCode::limit_exceeded, field + 4, "HPI block exceeds the 256 MiB safety limit"
+            };
+        std::vector<uint8_t> stored(size);
+        if (const std::size_t got = source->read_at(offset, stored); got != stored.size())
+            return DecodeError{DecodeCode::truncated, offset + got, "truncated HPI block"};
+        if (stored.size() < formats::hpi::SQSHHeaderSize ||
+            load_le32(stored.data()) != formats::hpi::ChunkMarker) {
+            block = std::move(stored);
+            return {};
+        }
+        const uint32_t unpacked = load_le32(stored.data() + squash_field::unpacked_size);
+        if (unpacked > kMaxDirectorySize)
+            return DecodeError{
+                DecodeCode::limit_exceeded, offset, "HPI block exceeds the 256 MiB safety limit"
+            };
+        block.assign(unpacked, 0);
+        const auto status = unsquash_archive_block(block, stored);
+        if (status != formats::hpi::SquashStatus::ok)
+            return DecodeError{
+                DecodeCode::malformed,
+                offset,
+                squash_status_name(status),
+                static_cast<uint16_t>(status)
+            };
+        return {};
+    }
+
+    /// Resolves one version 2 directory record and its subtree into nodes.
+    ///
+    /// The directory's files are appended before its subdirectories, as one
+    /// contiguous run, then the subdirectories are resolved depth-first.
+    ///
+    /// @param directory decoded directory block
+    /// @param names decoded name block
+    /// @param offset block offset of the directory's record
+    /// @param owner index of the node that receives the children
+    /// @param[in,out] visited record offsets already resolved
+    /// @param depth nesting depth of this directory
+    /// @return code none; or, at its block offset, out_of_range for a record
+    ///         or name outside its block, malformed for a negative count or
+    ///         an unterminated name, cycle for a record reached twice, or
+    ///         limit_exceeded for too many entries or nesting past the depth
+    ///         limit
+    [[nodiscard]] DecodeError parse_directory_v2(
+        std::span<const uint8_t> directory,
+        std::span<const uint8_t> names,
+        uint32_t offset,
+        uint32_t owner,
+        std::unordered_set<uint32_t>& visited,
+        std::size_t depth
+    ) {
+        using formats::hpi::DirectoryV2;
+        using formats::hpi::FileV2;
+        if (depth > kMaxDirectoryDepth)
+            return DecodeError{
+                DecodeCode::limit_exceeded, offset, "HPI directory nesting exceeds the safety limit"
+            };
+        if (!visited.insert(offset).second)
+            return DecodeError{
+                DecodeCode::cycle, offset, "HPI directory contains a cycle or reused node"
+            };
+        if (offset > directory.size() || directory.size() - offset < sizeof(DirectoryV2))
+            return DecodeError{
+                DecodeCode::out_of_range, offset, "HPI directory node lies outside the directory"
+            };
+        const uint8_t* record = directory.data() + offset;
+        const uint32_t first_directory = load_le32(record + offsetof(DirectoryV2, first_directory));
+        const auto directory_count =
+            static_cast<int32_t>(load_le32(record + offsetof(DirectoryV2, directory_count)));
+        const uint32_t first_file = load_le32(record + offsetof(DirectoryV2, first_file));
+        const auto file_count =
+            static_cast<int32_t>(load_le32(record + offsetof(DirectoryV2, file_count)));
+        if (directory_count < 0 || file_count < 0)
+            return DecodeError{DecodeCode::malformed, offset, "negative HPI directory count"};
+        const auto directories = static_cast<uint32_t>(directory_count);
+        const auto files = static_cast<uint32_t>(file_count);
+        if (static_cast<uint64_t>(directories) + files > kMaxEntries - nodes.size())
+            return DecodeError{
+                DecodeCode::limit_exceeded, offset, "HPI archive contains too many entries"
+            };
+        if (files != 0 && (first_file > directory.size() ||
+                           (directory.size() - first_file) / sizeof(FileV2) < files))
+            return DecodeError{
+                DecodeCode::out_of_range,
+                offset + offsetof(DirectoryV2, first_file),
+                "HPI directory entry list lies outside the directory"
+            };
+        if (directories != 0 &&
+            (first_directory > directory.size() ||
+             (directory.size() - first_directory) / sizeof(DirectoryV2) < directories))
+            return DecodeError{
+                DecodeCode::out_of_range,
+                offset + offsetof(DirectoryV2, first_directory),
+                "HPI directory entry list lies outside the directory"
+            };
+
+        const auto first = static_cast<uint32_t>(nodes.size());
+        nodes[owner].first_child = first;
+        nodes[owner].child_count = files + directories;
+        nodes.resize(nodes.size() + files + directories);
+        for (uint32_t i = 0; i < files; ++i) {
+            const uint8_t* entry = directory.data() + first_file + i * sizeof(FileV2);
+            ArchiveNode& node = nodes[first + i];
+            if (const auto named = name_at(names, load_le32(entry), node.name); failed(named))
+                return named;
+            node.data_offset = load_le32(entry + offsetof(FileV2, offset));
+            node.size = load_le32(entry + offsetof(FileV2, size));
+            node.stored_size = load_le32(entry + offsetof(FileV2, stored_size));
+            // The chunk's own header names its method; any nonzero value
+            // here marks the file as compressed.
+            node.compression = node.stored_size == 0 ? formats::hpi::CompressionNone
+                                                     : formats::hpi::CompressionZLib;
+        }
+        for (uint32_t i = 0; i < directories; ++i) {
+            const auto at = static_cast<uint32_t>(first_directory + i * sizeof(DirectoryV2));
+            ArchiveNode& node = nodes[first + files + i];
+            if (const auto named = name_at(names, load_le32(directory.data() + at), node.name);
+                failed(named))
+                return named;
+            node.flags = formats::hpi::EntryFlagDirectory;
+            node.data_offset = at;
+        }
+        for (uint32_t i = 0; i < directories; ++i) {
+            const uint32_t index = first + files + i;
+            const auto child = parse_directory_v2(
+                directory, names, nodes[index].data_offset, index, visited, depth + 1
+            );
+            if (failed(child))
+                return child;
+        }
         return {};
     }
 
@@ -664,6 +856,13 @@ struct HpiArchive::Impl {
             decrypt_at(output.first(got), key, at);
             return static_cast<uint32_t>(got);
         }
+        if (version == formats::hpi::VersionV2) {
+            if (chunks != nullptr && (chunks->node != index || chunks->offsets.size() != 2U))
+                return DecodeError{
+                    DecodeCode::out_of_range, node.data_offset, "HPI chunk table is another entry's"
+                };
+            return decode_v2(node, position, output.first(wanted));
+        }
         formats::hpi::ChunkTable read_now;
         if (chunks == nullptr) {
             auto table = chunk_table(index);
@@ -694,6 +893,15 @@ struct HpiArchive::Impl {
     ///         offset, for a table past the end of the archive
     [[nodiscard]] Decoded<formats::hpi::ChunkTable> chunk_table(uint32_t index) const {
         const ArchiveNode& node = nodes[index];
+        if (version == formats::hpi::VersionV2) {
+            // One chunk, with no table before it.
+            formats::hpi::ChunkTable whole;
+            whole.node = index;
+            whole.offsets = {
+                node.data_offset, static_cast<uint64_t>(node.data_offset) + node.stored_size
+            };
+            return whole;
+        }
         const uint32_t chunks = chunk_count(node);
         std::vector<uint8_t> table(static_cast<std::size_t>(chunks) * 4U);
         if (read_stored(node.data_offset, table) != table.size())
@@ -715,6 +923,81 @@ struct HpiArchive::Impl {
         }
         result.offsets[chunks] = at;
         return result;
+    }
+
+    /// Decodes a compressed file of a version 2 archive, which is one SQSH
+    /// chunk, and copies `output.size()` bytes of it from `position`.
+    ///
+    /// The whole file is decoded for any range of it: straight into `output`
+    /// when that is the whole file, otherwise into a buffer of its own.
+    ///
+    /// @param node the file node; compressed
+    /// @param position first decoded byte wanted
+    /// @param[out] output receives the bytes; within the entry
+    /// @return the count decoded; or, at the node's data offset,
+    ///         limit_exceeded for an entry over EntryByteLimit or one whose
+    ///         buffers cannot be allocated, truncated for a chunk the archive
+    ///         cannot hold, or malformed for one that fails to decode or
+    ///         whose size is not the entry's, with its SQUASHERR_* name as
+    ///         the message and its SquashStatus as the detail
+    [[nodiscard]] Decoded<uint32_t>
+    decode_v2(const ArchiveNode& node, uint32_t position, std::span<uint8_t> output) const {
+        using formats::hpi::SquashStatus;
+        if (!formats::hpi::entry_size_allowed(node.size))
+            return DecodeError{
+                DecodeCode::limit_exceeded,
+                node.data_offset,
+                "HPI entry exceeds the entry size limit"
+            };
+        if (node.stored_size < formats::hpi::SQSHHeaderSize || node.data_offset > archive_size ||
+            node.stored_size > archive_size - node.data_offset)
+            return DecodeError{
+                DecodeCode::truncated,
+                node.data_offset,
+                "HPI chunk lies past the end of the archive"
+            };
+        const auto bad_chunk = [&](SquashStatus status) {
+            return DecodeError{
+                DecodeCode::malformed,
+                node.data_offset,
+                squash_status_name(status),
+                static_cast<uint16_t>(status)
+            };
+        };
+        try {
+            const auto chunk_bytes = std::make_unique_for_overwrite<uint8_t[]>(node.stored_size);
+            const std::span<uint8_t> chunk(chunk_bytes.get(), node.stored_size);
+            if (read_stored(node.data_offset, chunk) != chunk.size())
+                return DecodeError{
+                    DecodeCode::truncated,
+                    node.data_offset,
+                    "HPI chunk lies past the end of the archive"
+                };
+            // Checked before anything of the entry's size is allocated.
+            if (load_le32(chunk.data()) != formats::hpi::ChunkMarker)
+                return bad_chunk(SquashStatus::bad_header);
+            if (load_le32(chunk.data() + squash_field::unpacked_size) != node.size)
+                return bad_chunk(SquashStatus::bad_unpack_size);
+            if (position == 0 && output.size() == node.size) {
+                if (const auto status = unsquash_archive_block(output, chunk);
+                    status != SquashStatus::ok)
+                    return bad_chunk(status);
+                return node.size;
+            }
+            const auto decoded_bytes = std::make_unique_for_overwrite<uint8_t[]>(node.size);
+            const std::span<uint8_t> decoded(decoded_bytes.get(), node.size);
+            if (const auto status = unsquash_archive_block(decoded, chunk);
+                status != SquashStatus::ok)
+                return bad_chunk(status);
+            std::memcpy(output.data(), decoded.data() + position, output.size());
+        } catch (const std::bad_alloc&) {
+            return DecodeError{
+                DecodeCode::limit_exceeded,
+                node.data_offset,
+                "HPI entry is larger than memory allows"
+            };
+        }
+        return static_cast<uint32_t>(output.size());
     }
 
     /// Decodes the chunks of a compressed file node that hold `output.size()`
@@ -795,17 +1078,19 @@ std::size_t ArchiveBuffer::read_at(uint64_t offset, std::span<uint8_t> output) {
     return count;
 }
 
-Decoded<HpiArchive> HpiArchive::open(std::unique_ptr<ArchiveSource> source) {
+Decoded<HpiArchive>
+HpiArchive::open(std::unique_ptr<ArchiveSource> source, formats::hpi::ArchiveVersions accepted) {
     if (!source)
         return DecodeError{DecodeCode::not_found, 0, "no HPI archive source"};
     auto impl = std::make_unique<Impl>(std::move(source));
-    if (const auto error = impl->load(); failed(error))
+    if (const auto error = impl->load(accepted); failed(error))
         return error;
     return HpiArchive(std::move(impl));
 }
 
-Decoded<HpiArchive> HpiArchive::open(std::vector<uint8_t> bytes) {
-    return open(std::make_unique<ArchiveBuffer>(std::move(bytes)));
+Decoded<HpiArchive>
+HpiArchive::open(std::vector<uint8_t> bytes, formats::hpi::ArchiveVersions accepted) {
+    return open(std::make_unique<ArchiveBuffer>(std::move(bytes)), accepted);
 }
 
 HpiArchive::HpiArchive(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {
@@ -814,6 +1099,10 @@ HpiArchive::HpiArchive(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(im
 HpiArchive::~HpiArchive() = default;
 HpiArchive::HpiArchive(HpiArchive&&) noexcept = default;
 HpiArchive& HpiArchive::operator=(HpiArchive&&) noexcept = default;
+
+uint32_t HpiArchive::version() const noexcept {
+    return impl_->version;
+}
 
 std::span<const ArchiveNode> HpiArchive::nodes() const noexcept {
     return impl_->nodes;
@@ -878,10 +1167,14 @@ Decoded<std::vector<uint8_t>> HpiArchive::read_node(uint32_t index) const {
         return DecodeError{
             DecodeCode::limit_exceeded, node.data_offset, "HPI entry exceeds the entry size limit"
         };
+    const bool one_chunk = impl_->version == formats::hpi::VersionV2;
     const uint64_t chunks =
         node.size / formats::hpi::BlockBytes + (node.size % formats::hpi::BlockBytes != 0);
-    const uint64_t least_stored = node.compression == 0
-                                      ? node.size
+    // A compressed entry of a version 2 archive is one chunk of a size its
+    // record gives.
+    const uint64_t least_stored = node.compression == 0 ? node.size
+                                  : one_chunk
+                                      ? node.stored_size
                                       : chunks * (sizeof(uint32_t) + formats::hpi::SQSHHeaderSize);
     if (node.data_offset > impl_->archive_size ||
         least_stored > impl_->archive_size - node.data_offset)
@@ -891,9 +1184,21 @@ Decoded<std::vector<uint8_t>> HpiArchive::read_node(uint32_t index) const {
     std::vector<uint8_t> bytes;
     Decoded<uint32_t> read = 0u;
     try {
-        if (node.compression == 0) {
+        if (node.compression == 0 || one_chunk) {
             // The archive holds every stored byte, so the buffer is no
-            // larger than what it gives.
+            // larger than what it gives. A version 2 chunk must name the
+            // entry's size in its own header before room is made for it.
+            if (node.compression != 0) {
+                std::array<uint8_t, formats::hpi::SQSHHeaderSize> chunk{};
+                if (impl_->read_stored(node.data_offset, chunk) != chunk.size() ||
+                    load_le32(chunk.data() + squash_field::unpacked_size) != node.size)
+                    return DecodeError{
+                        DecodeCode::malformed,
+                        node.data_offset,
+                        squash_status_name(formats::hpi::SquashStatus::bad_unpack_size),
+                        static_cast<uint16_t>(formats::hpi::SquashStatus::bad_unpack_size)
+                    };
+            }
             bytes.resize(node.size);
             read = impl_->read_range(index, 0, bytes, nullptr);
         } else {
