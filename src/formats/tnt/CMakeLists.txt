@@ -6,7 +6,7 @@ project(oa_formats_tnt LANGUAGES CXX)
 
 include(CTest)
 
-add_library(oa-formats-tnt src/tnt.cpp)
+add_library(oa-formats-tnt src/tnt.cpp src/kingdoms.cpp)
 add_library(oa::formats::tnt ALIAS oa-formats-tnt)
 target_include_directories(oa-formats-tnt PUBLIC include)
 target_compile_features(oa-formats-tnt PUBLIC cxx_std_20)
@@ -19,6 +19,10 @@ if(BUILD_TESTING)
   add_executable(oa-map-format-test tests/tnt_test.cpp)
   target_link_libraries(oa-map-format-test PRIVATE oa-formats-tnt)
   add_test(NAME map-format COMMAND oa-map-format-test)
+  # The TA: Kingdoms map, version 0x4000, built in memory.
+  add_executable(oa-map-format-kingdoms-test tests/kingdoms_test.cpp)
+  target_link_libraries(oa-map-format-kingdoms-test PRIVATE oa-formats-tnt)
+  add_test(NAME map-format-kingdoms COMMAND oa-map-format-kingdoms-test)
 
   add_executable(oa-map-format-inspect EXCLUDE_FROM_ALL tools/inspect.cpp)
   target_link_libraries(oa-map-format-inspect PRIVATE oa-formats-tnt oa-platform-shims)

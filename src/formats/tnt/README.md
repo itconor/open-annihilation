@@ -27,7 +27,9 @@ code; palette selection and simulation stay at their separate boundaries.
 - Terrain drawing indexes the tile map at width/2 and selects a tile as
   `tile_index*0x400`; pixels are row-major 32x32 palette indices.
 
-TA: Kingdoms 0x4000 maps are not accepted by 3.1c and are rejected here.
+TA: Kingdoms 0x4000 maps are not accepted by 3.1c and `tnt::parse` rejects
+them. `tnt::kingdoms::parse` (`oa/formats/tnt_kingdoms.hpp`) reads them; see
+[TA: Kingdoms maps](#ta-kingdoms-maps).
 
 Input is capped at 256 MiB, dimensions at 4096 attribute cells per axis,
 attribute cells at 16 million, tile and feature counts at 65,536, minimaps at
@@ -63,3 +65,38 @@ not substituted for `memory`.
 The parser caps input, section count, nesting, values and start records. All
 275 OTA files of a 3.1c install parse: 635 schemas and 1,569 total start
 records across those schemas.
+
+## TA: Kingdoms maps
+
+Version 0x4000 keeps the 16-pixel cells and the 132-byte feature name
+records, but holds no tile pixels. Its header is thirteen little-endian
+words; every offset is from the start of the file, and the parts may come in
+any order.
+
+| Word | Meaning |
+| ---: | --- |
+| 0 | version, 0x4000 |
+| 1, 2 | width and height in 16-pixel cells |
+| 3 | sea level |
+| 4 | height map: one byte per cell |
+| 5 | feature map: one 16-bit word per cell |
+| 6, 7 | feature name table and its count of records |
+| 8 | texture names: one 32-bit word per 32-pixel terrain square |
+| 9, 10 | texture column and row: one byte each per terrain square |
+| 11 | minimap: width, height, then palette indices |
+| 12 | a larger picture of the map, laid out as the minimap is |
+
+The terrain has `(width/2)*(height/2)` squares. A square's texture name is the
+name of a picture outside the map, `terrain/` then the name as eight
+lower-case hex digits then `.jpg` (`texture_path`), and its column and row
+pick the 32-pixel square of that picture to draw, at `(column*32, row*32)`.
+This component reads the names; it does not read the pictures.
+
+A feature map word below the feature count names a record of the table;
+`feature_placements` lists those. Any other value places nothing. The game's
+maps use 0xffff, 0xfffb and 0xfffc for such cells.
+
+Every map the game ships has a minimap of 126 by 126 followed at once by the
+larger picture, which ends the file; a zero offset is read as no picture. The
+palette either is drawn with is not part of the map. The limits are those
+above, with each picture at most 1024 per axis.
