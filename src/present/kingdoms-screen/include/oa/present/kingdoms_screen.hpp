@@ -3,7 +3,7 @@
 
 // A TA: Kingdoms screen as pixels: each widget of a layout drawn with the
 // picture of the state it rests in, parents under children, in the order
-// the layout gives them. Captions and fonts are not drawn.
+// the layout gives them, and its caption in the widget's font over it.
 #pragma once
 
 #include "oa/base/bytes.hpp"
@@ -12,6 +12,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace oa::present::kingdoms_screen {
@@ -35,6 +38,35 @@ struct Picture {
     std::vector<uint8_t> rgba;
 };
 
+// One character of a font. Its origin is the point of the picture that lies
+// on the pen: so far right of the pen's place its left edge is drawn the
+// negative of origin_x, and origin_y rows of it stand above the baseline.
+struct Glyph {
+    int32_t width = 0;
+    int32_t height = 0;
+    int32_t origin_x = 0;
+    int32_t origin_y = 0;
+    // width*height*4 bytes: red, green, blue, alpha, row-major. A pixel is
+    // drawn when its alpha is not zero.
+    std::vector<uint8_t> rgba;
+};
+
+// A font: a picture for each byte a caption may hold, and the spacing its
+// kerning table gives.
+struct Font {
+    // By byte value; a byte past the end draws nothing and moves the pen
+    // nowhere.
+    std::vector<Glyph> glyphs;
+    // Added after every character, and after every digit besides.
+    int32_t tracking = 0;
+    int32_t numeral_tracking = 0;
+    // Added between a pair of characters, by the first and the second.
+    std::map<std::pair<uint8_t, uint8_t>, int32_t> kerning;
+    // Set for a font that has no colours of its own: each drawn pixel takes
+    // the widget's colour.
+    bool tinted = false;
+};
+
 struct Surface {
     int32_t width = 0;
     int32_t height = 0;
@@ -45,6 +77,10 @@ struct Surface {
     // picture was not supplied.
     uint32_t pictured_widgets = 0;
     uint32_t missing_pictures = 0;
+    // Widgets whose resting state has a caption and that name a font, and
+    // those of them whose font was not supplied.
+    uint32_t captioned_widgets = 0;
+    uint32_t missing_fonts = 0;
 };
 
 // The kinds of picture a layout names (formats::kingdoms_gui::Art::kind).
@@ -59,6 +95,24 @@ inline constexpr int32_t bottom_right = 18;
 /// @return the picture, which must stay alive until render() returns; or
 ///         null when there is none
 using Pictures = std::function<const Picture*(const formats::kingdoms_gui::Art& art)>;
+
+/// Supplies the font a layout names.
+///
+/// @param file the font's file name, as the layout writes it
+/// @return the font, which must stay alive until render() returns; or null
+///         when there is none
+using Fonts = std::function<const Font*(std::string_view file)>;
+
+/// Measures a line of text.
+///
+/// Each character moves the pen by its picture's width, the font's
+/// tracking, the numeral tracking after a digit, and the kerning of the
+/// character with the one after it.
+///
+/// @param font the font
+/// @param text the text, a byte a character
+/// @return how far the pen moves over the whole text
+[[nodiscard]] int32_t text_width(const Font& font, std::string_view text) noexcept;
 
 /// Picks the state a widget shows when nothing is happening to it.
 ///
@@ -79,14 +133,22 @@ using Pictures = std::function<const Picture*(const formats::kingdoms_gui::Art& 
 /// inside; a widget whose first flag is zero is not drawn, and neither are
 /// its children. Pictures are clipped to the surface.
 ///
+/// A widget's caption is that of its resting state, drawn on one line over
+/// its picture: at the rectangle's left for alignment 1, its right for 2,
+/// and centred otherwise, with the font's capital height centred in the
+/// rectangle's height. A tinted font is drawn in the widget's colour, taken
+/// as alpha, red, green, blue.
+///
 /// @param layout the outermost widget of a layout file
 /// @param pictures the layout's pictures
+/// @param fonts the layout's fonts; null draws no captions
 /// @param width surface width, 1 to limit::side
 /// @param height surface height, 1 to limit::side
 /// @return the surface; or out_of_range for a size outside the limits
 [[nodiscard]] base::bytes::Decoded<Surface> render(
     const formats::kingdoms_gui::Widget& layout,
     const Pictures& pictures,
+    const Fonts& fonts,
     int32_t width,
     int32_t height
 );

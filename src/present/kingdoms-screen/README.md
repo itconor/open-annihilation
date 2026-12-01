@@ -2,9 +2,11 @@
 
 Draws a TA: Kingdoms screen from its layout
 ([layout reader](../../formats/kingdoms-gui/README.md)) and the pictures the
-layout names: each widget shown with the picture of the state it rests in.
-Captions, fonts and the widgets the game fills as it runs (lists, text) are
-not drawn. Nothing in the game shows a Kingdoms screen yet.
+layout names: each widget shown with the picture of the state it rests in
+and that state's caption in the widget's font. What the game fills in as it
+runs (lists, chat, the names a placeholder caption stands for) is not drawn:
+a caption is shown as the layout writes it. Nothing in the game shows a
+Kingdoms screen yet.
 
 Target `oa-present-kingdoms-screen`, header `oa/present/kingdoms_screen.hpp`,
 namespace `oa::present::kingdoms_screen`.
@@ -15,7 +17,8 @@ namespace `oa::present::kingdoms_screen`.
   to it.
 - `render` draws a layout onto a surface of a given size. The caller
   supplies each picture, in the colours it is drawn with, through
-  `Pictures`.
+  `Pictures`, and each font through `Fonts`.
+- `text_width` measures a line of text in a font.
 
 ## State
 
@@ -42,6 +45,30 @@ drawing the game's own screens and looking.
   beside it (`anims/mainscreen.gaf` and `anims/mainscreen.pcx`). The main
   palette and the interface palette give noise.
 
+## Fonts
+
+A font is three files of one name in `fonts/` (a few lie in `anims/`):
+
+- `NAME.gaf`: one sequence of 256 frames, a picture for each byte value. A
+  frame's width is how far the pen moves; its origin is the point that lies
+  on the pen, so its vertical origin is the rows it stands above the
+  baseline.
+- `NAME.pcx`: the font's colours, as for any picture. The two Times New
+  Roman fonts have none; they are drawn in the widget's colour, read as
+  alpha, red, green, blue. That reading gives white and dark grey text
+  where the game's screens want them, and is not otherwise confirmed.
+- `NAME.tdf`: a `[Kerning Table]` with `Tracking`, `NumeralTracking` and
+  blocks of pairs, `Te = -2;`, each added between those two characters.
+
+Still guessed, from how the screens look:
+
+- A caption is one line, with its capitals centred in the widget's height.
+- Alignment 1 is left and 2 is right; every other value, 0 among them, is
+  centred. A few captions carry 9, 16, 17 and -17.
+- Whether two pairs of one block that differ only in case (`Aa`, `aA`) are
+  both kept has not been checked: the TDF reader sorts keys without regard
+  to case.
+
 ## Invariants
 
 - A pixel is copied when its alpha is not zero; nothing is blended.
@@ -54,7 +81,10 @@ drawing the game's own screens and looking.
 `kingdoms-screen` draws a layout made in the test from pictures of single
 colours and checks the resting state of each widget type, where a picture
 of each kind lands, drawing order, undrawn pixels, clipping at every edge,
-hidden widgets, missing pictures and the sizes refused.
+hidden widgets, missing pictures and the sizes refused. For captions it
+checks a line's width with tracking, numeral tracking and kerning, where
+the line lands for each alignment, a glyph's origin, a font's own colours
+and a tinted one, a caption over a picture, and a missing font.
 
 ## Tool
 
@@ -62,10 +92,10 @@ hidden widgets, missing pictures and the sizes refused.
 of the game's archives at 640 by 480. `LAYOUT` is a `.gui` file on disk or
 its path inside an archive, such as `guis/mainmenu.gui`. Of an archive file
 several archives hold, the newest record's is read, as the game does. It
-exits 1 when a picture could not be loaded, and says which.
+exits 1 when a picture or a font could not be loaded, and says which.
 
 Of the game's 112 layouts, 98 draw with every picture: 1,043 of the 1,062
-pictures the resting states name. Not drawn: the pictures of `gui.gaf`,
+pictures the resting states name. All 508 captions find their font. Not drawn: the pictures of `gui.gaf`,
 which has no palette file of its name (12 layouts); `TitleScreen.tsf`, a
 kind of picture not read here (1); and `guis/byhouse0.gui`, which the
 layout reader refuses.

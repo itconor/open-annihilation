@@ -18,4 +18,4 @@ endif()
 # Draws a layout out of the game's archives to a PNG.
 add_executable(oa-render-kingdoms-screen EXCLUDE_FROM_ALL tools/render.cpp)
 target_link_libraries(oa-render-kingdoms-screen PRIVATE oa-present-kingdoms-screen oa-formats-hpi
-  oa-formats-gaf oa-formats-png oa-present oa-options)
+  oa-formats-gaf oa-formats-png oa-formats-tdf oa-present oa-options)

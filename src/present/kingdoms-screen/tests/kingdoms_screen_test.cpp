@@ -4,7 +4,9 @@
 // A TA: Kingdoms screen drawn from a layout and pictures made here: which
 // state each widget rests in, where a picture of each kind lands, the order
 // widgets are drawn in, pixels left undrawn, clipping, hidden widgets, the
-// pictures counted as missing and the sizes refused.
+// pictures counted as missing and the sizes refused; and captions: how a
+// line is measured with tracking and kerning, where it lands for each
+// alignment, a font's own colours and a tinted one, and a missing font.
 
 #include "oa/present/kingdoms_screen.hpp"
 
@@ -145,7 +147,7 @@ void draws() {
         return found == made.end() ? nullptr : &found->second;
     };
 
-    const auto rendered = screen::render(layout, pictures, 20, 16);
+    const auto rendered = screen::render(layout, pictures, {}, 20, 16);
     require(rendered.ok(), "the screen renders");
     const screen::Surface& surface = *rendered.value;
     require(surface.width == 20 && surface.height == 16, "surface size");
@@ -170,10 +172,10 @@ void draws() {
         require(file != "hidden.gaf", "a hidden widget's picture is not asked for");
 
     // A smaller surface clips everything; no source of pictures draws black.
-    const auto small = screen::render(layout, pictures, 3, 4);
+    const auto small = screen::render(layout, pictures, {}, 3, 4);
     require(small.ok() && small.value->rgb.size() == 3U * 4U * 3U, "a small surface");
     require(pixel(*small.value, 2, 3) == back, "the hole shows on the small surface");
-    const auto bare = screen::render(layout, {}, 20, 16);
+    const auto bare = screen::render(layout, {}, {}, 20, 16);
     require(bare.ok() && bare.value->missing_pictures == 7, "no pictures");
     for (const auto byte : bare.value->rgb)
         require(byte == 0, "no pictures is black");
@@ -182,19 +184,132 @@ void draws() {
     screen::Picture lying = picture(20, 16, 0xffffff);
     lying.rgba.resize(8);
     const auto cut = screen::render(
-        layout, [&](const gui::Art&) -> const screen::Picture* { return &lying; }, 20, 16
+        layout, [&](const gui::Art&) -> const screen::Picture* { return &lying; }, {}, 20, 16
     );
     require(cut.ok(), "a short picture renders");
     for (const auto byte : cut.value->rgb)
         require(byte == 0, "a short picture is not drawn");
 
     const auto refused = [&](int32_t width, int32_t height) {
-        const auto result = screen::render(layout, pictures, width, height);
+        const auto result = screen::render(layout, pictures, {}, width, height);
         return !result.ok() && result.error.code == DecodeCode::out_of_range;
     };
     require(refused(0, 16) && refused(20, 0) && refused(-1, 16), "empty sizes");
     require(refused(screen::limit::side + 1, 16), "too wide");
     require(refused(20, screen::limit::side + 1), "too tall");
+}
+
+/// Makes a glyph that is a filled box of one colour.
+screen::Glyph
+glyph(int32_t width, int32_t height, int32_t origin_x, int32_t origin_y, uint32_t rgb) {
+    screen::Glyph made;
+    made.width = width;
+    made.height = height;
+    made.origin_x = origin_x;
+    made.origin_y = origin_y;
+    for (int32_t at = 0; at < width * height; ++at) {
+        made.rgba.push_back(static_cast<uint8_t>(rgb >> 16U));
+        made.rgba.push_back(static_cast<uint8_t>(rgb >> 8U));
+        made.rgba.push_back(static_cast<uint8_t>(rgb));
+        made.rgba.push_back(255);
+    }
+    return made;
+}
+
+void writes() {
+    constexpr uint32_t ink = 0xaa5500;
+    // A font of three characters: 'A' 3 wide standing 4 above the baseline,
+    // 'g' 2 wide that hangs 1 below it, and '1' 2 wide drawn 1 to the right
+    // of the pen.
+    screen::Font font;
+    font.glyphs.resize(128);
+    font.glyphs['A'] = glyph(3, 4, 0, 4, ink);
+    font.glyphs['g'] = glyph(2, 3, 0, 2, ink);
+    font.glyphs['1'] = glyph(2, 4, -1, 4, ink);
+    font.tracking = 1;
+    font.numeral_tracking = 2;
+    font.kerning[{'A', 'g'}] = -1;
+
+    require(screen::text_width(font, "") == 0, "no text is no width");
+    require(screen::text_width(font, "A") == 4, "a width and the tracking");
+    require(screen::text_width(font, "AA") == 8, "two characters");
+    require(screen::text_width(font, "Ag") == 6, "a kerned pair");
+    require(screen::text_width(font, "gA") == 7, "the pair the other way is not kerned");
+    require(screen::text_width(font, "1") == 5, "a digit takes the numeral tracking too");
+    require(screen::text_width(font, "A\xff") == 4, "a character the font lacks");
+
+    const auto label = [](int32_t alignment, std::string_view text) {
+        gui::Widget made = widget(gui::type::label, 4, 2, 20, 10, 2, "");
+        made.font = "font.gaf";
+        made.colour = {255, 0x11, 0x22, 0x33};
+        made.states[0].caption = {alignment, "not this one"};
+        made.states[1].caption = {alignment, std::string(text)};
+        return made;
+    };
+    const screen::Fonts fonts = [&](std::string_view file) -> const screen::Font* {
+        return file == "font.gaf" ? &font : nullptr;
+    };
+    const auto drawn = [&](const gui::Widget& made) {
+        const auto rendered = screen::render(made, {}, fonts, 30, 16);
+        require(rendered.ok(), "a caption renders");
+        return *rendered.value;
+    };
+
+    // The widget is 20 by 10 at (4, 2). Capitals stand 4 high, so the
+    // baseline is row 2 + (10 + 4) / 2 = 9: 'A' fills rows 5 to 8.
+    // "Ag" is 6 wide: centred, the pen starts at 4 + (20 - 6) / 2 = 11.
+    const screen::Surface centred = drawn(label(0, "Ag"));
+    require(centred.captioned_widgets == 1 && centred.missing_fonts == 0, "one caption");
+    require(pixel(centred, 11, 5) == ink && pixel(centred, 13, 8) == ink, "A, centred");
+    require(pixel(centred, 10, 5) == 0 && pixel(centred, 11, 4) == 0, "nothing before or above");
+    require(pixel(centred, 11, 9) == 0, "A stops at the baseline");
+    // 'g' follows 3 + 1 - 1 = 3 on, at column 14, rows 7 to 9.
+    require(pixel(centred, 14, 7) == ink && pixel(centred, 15, 9) == ink, "g hangs below");
+    require(pixel(centred, 14, 6) == 0 && pixel(centred, 16, 8) == 0, "g's box");
+
+    const screen::Surface left = drawn(label(1, "A"));
+    require(pixel(left, 4, 5) == ink && pixel(left, 6, 8) == ink && pixel(left, 7, 5) == 0, "left");
+    // "A" is 4 wide with its tracking: at the right the pen starts at 20.
+    const screen::Surface right = drawn(label(2, "A"));
+    require(pixel(right, 20, 5) == ink && pixel(right, 22, 8) == ink, "right");
+    require(pixel(right, 19, 5) == 0 && pixel(right, 23, 5) == 0, "right, and no wider");
+    // A glyph whose origin is left of its picture is drawn right of the pen.
+    const screen::Surface digit = drawn(label(1, "1"));
+    require(pixel(digit, 5, 5) == ink && pixel(digit, 6, 8) == ink && pixel(digit, 4, 5) == 0, "1");
+
+    // A tinted font takes the widget's colour.
+    font.tinted = true;
+    const screen::Surface tinted = drawn(label(1, "A"));
+    require(pixel(tinted, 4, 5) == 0x112233, "a tinted font is drawn in the widget's colour");
+    font.tinted = false;
+
+    // A caption is drawn over the widget's picture, and clipped.
+    gui::Widget over = label(1, "A");
+    over.states[1].art = {"back.gaf", "entry", 1, screen::art_kind::top_left};
+    const screen::Picture back = picture(20, 10, 0x404040);
+    const auto both = screen::render(
+        over, [&](const gui::Art&) -> const screen::Picture* { return &back; }, fonts, 30, 16
+    );
+    require(both.ok() && pixel(*both.value, 4, 5) == ink, "the caption is over the picture");
+    require(pixel(*both.value, 8, 5) == 0x404040, "the picture shows beside it");
+    gui::Widget low = label(1, "A");
+    low.y = 9;
+    const auto clipped = screen::render(low, {}, fonts, 30, 14);
+    require(clipped.ok() && pixel(*clipped.value, 4, 13) == ink, "a caption clipped at the foot");
+
+    // No caption, no font named, a font not supplied and no fonts at all.
+    require(drawn(label(0, "")).captioned_widgets == 0, "an empty caption is not counted");
+    gui::Widget unnamed = label(0, "A");
+    unnamed.font.clear();
+    require(drawn(unnamed).captioned_widgets == 0, "a widget that names no font");
+    gui::Widget absent = label(0, "A");
+    absent.font = "other.gaf";
+    const screen::Surface missing = drawn(absent);
+    require(missing.captioned_widgets == 1 && missing.missing_fonts == 1, "a missing font");
+    const auto none = screen::render(label(0, "A"), {}, {}, 30, 16);
+    require(none.ok() && none.value->captioned_widgets == 0, "no fonts draws no captions");
+    for (const auto byte : none.value->rgb)
+        require(byte == 0, "and leaves the surface black");
 }
 
 } // namespace
@@ -203,6 +318,7 @@ int main() {
     try {
         rests();
         draws();
+        writes();
     } catch (const std::exception& error) {
         std::cerr << "kingdoms-screen: " << error.what() << '\n';
         return 1;
