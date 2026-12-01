@@ -53,3 +53,8 @@ oa-render-kingdoms-terrain [--crop X Y WIDTH HEIGHT] [--shrink N]
 pictures are in the game's `terrain.hpi` and `IPData.hpi`. `--shrink N`
 averages each N by N block into one pixel. It exits 1 when a picture is
 absent or unreadable or a square is left black.
+
+`oa-render-kingdoms-terrain --overview MAP OUTPUT.png ARCHIVE...` writes the
+picture the map file holds of itself instead, in the colours of the kingdom
+its description file names; the archives must hold that file and the
+kingdom's palette (`data.hpi`, `IPData.hpi`).

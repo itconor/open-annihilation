@@ -315,6 +315,10 @@ struct MapFileReader {
 
 /// Reads a map file's header and, when its minimap flag is set, the minimap.
 ///
+/// A TA: Kingdoms map (version 0x4000) is read by
+/// kingdoms::load_radar_picture() instead, whose pixels index another
+/// palette.
+///
 /// Minimaps larger than limit::minimap_dimension on a side are refused, and
 /// so is one whose pixels, after its 8-byte header, would end past the
 /// 32-bit offsets a map file is read at.

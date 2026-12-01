@@ -18,4 +18,4 @@ endif()
 # Draws a map out of the game's archives to a PNG.
 add_executable(oa-render-kingdoms-terrain EXCLUDE_FROM_ALL tools/render.cpp)
 target_link_libraries(oa-render-kingdoms-terrain PRIVATE oa-present-kingdoms-terrain oa-formats-hpi
-  oa-formats-png oa-options)
+  oa-formats-png oa-formats-tdf oa-present oa-options)

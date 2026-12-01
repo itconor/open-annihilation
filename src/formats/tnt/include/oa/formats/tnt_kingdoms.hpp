@@ -10,6 +10,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // The TNT map of TA: Kingdoms, version 0x4000. It keeps Total Annihilation's
@@ -141,5 +142,36 @@ struct ParseResult {
 /// @return placements in row-major cell order; cells whose value is at or
 ///         past the feature count are omitted
 [[nodiscard]] std::vector<tnt::FeaturePlacement> feature_placements(const Map& map);
+
+/// Reads the picture of a TA: Kingdoms map a map summary shows.
+///
+/// The larger picture is taken when the map holds one that reads, and the
+/// 126-pixel one otherwise. Its pixels index the palette of the map's
+/// kingdom (palette_path()), not the game's main palette. A picture larger
+/// than tnt::limit::minimap_dimension on a side is refused, and so is one
+/// whose pixels would end past the 32-bit offsets a map file is read at.
+///
+/// @param file reader over the open map file
+/// @param[out] picture the picture's size and pixels; empty when none loaded
+/// @param[out] map_width header width in cells, written whenever the header
+///        reads and both size pointers are given
+/// @param[out] map_height header height in cells, written under the same condition
+/// @return true when a picture loaded
+bool load_radar_picture(
+    const tnt::MapFileReader& file,
+    tnt::RadarPicture& picture,
+    int32_t* map_width,
+    int32_t* map_height
+);
+
+/// Returns the archive path of the palette a kingdom's map pictures index.
+///
+/// A map's description file names its kingdom ("kingdom=taros;" in the
+/// GlobalHeader block). The palette is the 256 colours that close the PCX
+/// file of that name.
+///
+/// @param kingdom the kingdom's name as the map gives it
+/// @return "palettes/", the name in lower case, then ".pcx"
+[[nodiscard]] std::string palette_path(std::string_view kingdom);
 
 } // namespace oa::formats::tnt::kingdoms

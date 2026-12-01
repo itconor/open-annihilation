@@ -8,6 +8,7 @@
 #include "oa/formats/tnt.hpp"
 #include "oa/formats/tnt_kingdoms.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -32,6 +33,12 @@ void require(bool condition, std::string_view message) {
 void put16(Bytes& bytes, std::size_t at, uint16_t value) {
     bytes[at] = static_cast<uint8_t>(value);
     bytes[at + 1] = static_cast<uint8_t>(value >> 8U);
+}
+
+uint32_t get32(const Bytes& bytes, std::size_t at) {
+    return static_cast<uint32_t>(bytes[at]) | static_cast<uint32_t>(bytes[at + 1]) << 8U |
+           static_cast<uint32_t>(bytes[at + 2]) << 16U |
+           static_cast<uint32_t>(bytes[at + 3]) << 24U;
 }
 
 void put32(Bytes& bytes, std::size_t at, uint32_t value) {
@@ -269,6 +276,97 @@ void odd_sizes() {
     require(result.map->heights.size() == 15 && result.map->textures.size() == 2, "part sizes");
 }
 
+tnt::MapFileReader reader_of(Bytes& bytes) {
+    return {&bytes, [](void* context, uint32_t offset, void* out, uint32_t size) {
+                const auto& file = *static_cast<Bytes*>(context);
+                if (offset > file.size() || size > file.size() - offset)
+                    return false;
+                std::copy_n(file.begin() + offset, size, static_cast<uint8_t*>(out));
+                return true;
+            }};
+}
+
+/// The picture a map summary shows: the larger one, else the minimap, read
+/// through the reader every map goes through.
+void radar_pictures() {
+    Bytes bytes = fixture();
+    tnt::RadarPicture picture;
+    int32_t width = 0;
+    int32_t height = 0;
+    require(
+        tnt::load_radar_picture(reader_of(bytes), picture, &width, &height),
+        "the map reader takes a Kingdoms map"
+    );
+    require(width == static_cast<int32_t>(kWidth), "width in cells");
+    require(height == static_cast<int32_t>(kHeight), "height in cells");
+    require(picture.width == 5 && picture.height == 4, "the larger picture is taken");
+    require(picture.pixels.size() == kOverviewPixels, "its pixels");
+    require(picture.pixels.front() == 0x80 && picture.pixels.back() == 0x80 + 19, "its bytes");
+
+    // Without the larger picture the minimap is shown.
+    Bytes small = fixture();
+    put32(small, 0x30, 0);
+    require(
+        kingdoms::load_radar_picture(reader_of(small), picture, nullptr, nullptr),
+        "the minimap loads"
+    );
+    require(picture.width == 3 && picture.height == 2, "minimap size");
+    require(picture.pixels.front() == 0x60 && picture.pixels.back() == 0x65, "minimap bytes");
+
+    // A larger picture that cannot be read falls back too.
+    Bytes torn = fixture();
+    put32(torn, 0x30, static_cast<uint32_t>(torn.size() - 4));
+    require(
+        tnt::load_radar_picture(reader_of(torn), picture, nullptr, nullptr) && picture.width == 3,
+        "a torn larger picture falls back to the minimap"
+    );
+
+    // Neither picture: nothing loads, and the size is still given.
+    Bytes bare = fixture();
+    put32(bare, 0x2c, 0);
+    put32(bare, 0x30, 0);
+    width = 0;
+    require(
+        !tnt::load_radar_picture(reader_of(bare), picture, &width, &height) &&
+            picture.pixels.empty() && width == static_cast<int32_t>(kWidth),
+        "no picture loads nothing"
+    );
+
+    // A picture over the limit, and one whose pixels the file does not hold.
+    Bytes huge = fixture();
+    put32(huge, 0x30, 0);
+    put32(huge, get32(huge, 0x2c), tnt::limit::minimap_dimension + 1);
+    require(
+        !tnt::load_radar_picture(reader_of(huge), picture, nullptr, nullptr) &&
+            picture.pixels.empty(),
+        "a picture over the limit is refused"
+    );
+    Bytes cut = fixture();
+    put32(cut, 0x30, 0);
+    put32(cut, get32(cut, 0x2c) + 4, 200);
+    require(
+        !tnt::load_radar_picture(reader_of(cut), picture, nullptr, nullptr) &&
+            picture.pixels.empty(),
+        "short pixels load nothing"
+    );
+
+    // A file cut inside its header, and a Total Annihilation header.
+    Bytes stub(bytes.begin(), bytes.begin() + 20);
+    require(!tnt::load_radar_picture(reader_of(stub), picture, nullptr, nullptr), "a cut header");
+    Bytes other = fixture();
+    put32(other, 0, 0x2000);
+    require(
+        !kingdoms::load_radar_picture(reader_of(other), picture, nullptr, nullptr),
+        "another version is not read as Kingdoms"
+    );
+    require(
+        !kingdoms::load_radar_picture({}, picture, nullptr, nullptr), "no reader loads nothing"
+    );
+
+    require(kingdoms::palette_path("taros") == "palettes/taros.pcx", "palette path");
+    require(kingdoms::palette_path("Aramon") == "palettes/aramon.pcx", "palette path lower case");
+}
+
 } // namespace
 
 int main() {
@@ -279,6 +377,7 @@ int main() {
         versions_stay_apart();
         refuses();
         odd_sizes();
+        radar_pictures();
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';
         return 1;

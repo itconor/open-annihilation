@@ -2,13 +2,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 // Draws the terrain of a TA: Kingdoms map to a PNG, reading the map and its
-// pictures out of the game's own archives.
+// pictures out of the game's own archives; or, with --overview, the picture
+// of the map the file itself holds, in the colours of the map's kingdom.
 #include "oa/formats/hpi.hpp"
 #include "oa/formats/jpeg.hpp"
 #include "oa/formats/png.hpp"
+#include "oa/formats/tdf.hpp"
+#include "oa/formats/tnt.hpp"
 #include "oa/formats/tnt_kingdoms.hpp"
 #include "oa/present/kingdoms_terrain.hpp"
+#include "oa/present/pcx.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -34,12 +39,14 @@ namespace terrain = oa::present::kingdoms_terrain;
 constexpr char kUsage[] =
     "usage: oa-render-kingdoms-terrain [--crop X Y WIDTH HEIGHT] [--shrink N]\n"
     "           MAP OUTPUT.png ARCHIVE...\n"
+    "       oa-render-kingdoms-terrain --overview MAP OUTPUT.png ARCHIVE...\n"
     "  MAP      a .tnt file on disk, or its path inside an archive (kmap/NAME.tnt)\n"
     "  ARCHIVE  .hpi or .kmp files; a later one hides an earlier one's files\n";
 
 struct Options {
     std::optional<terrain::Viewport> crop;
     uint32_t shrink = 1;
+    bool overview = false;
     std::string map;
     std::string output;
     std::vector<std::string> archives;
@@ -68,6 +75,8 @@ std::optional<Options> parse_arguments(int argc, char** argv) {
             at += 4;
         } else if (argument == "--shrink" && at + 1 < argc) {
             options.shrink = number(argv[++at]);
+        } else if (argument == "--overview") {
+            options.overview = true;
         } else if (argument.starts_with("--")) {
             return std::nullopt;
         } else {
@@ -148,6 +157,73 @@ void write_png(const terrain::Surface& surface, const std::string& path) {
         throw std::runtime_error("cannot write " + path);
 }
 
+/// Writes the picture a map file holds of itself, coloured with the palette
+/// of the kingdom its description file names.
+int run_overview(
+    const Options& options,
+    const std::vector<oa::HpiArchive>& archives,
+    std::vector<uint8_t>& map_bytes
+) {
+    namespace tnt = oa::formats::tnt;
+    namespace tdf = oa::formats::tdf;
+    const tnt::MapFileReader reader{
+        &map_bytes, [](void* context, uint32_t offset, void* out, uint32_t size) {
+            const auto& file = *static_cast<const std::vector<uint8_t>*>(context);
+            if (offset > file.size() || size > file.size() - offset)
+                return false;
+            std::copy_n(file.begin() + offset, size, static_cast<uint8_t*>(out));
+            return true;
+        }
+    };
+    tnt::RadarPicture picture;
+    if (!tnt::load_radar_picture(reader, picture, nullptr, nullptr) || picture.pixels.empty())
+        throw std::runtime_error(options.map + ": the map holds no picture of itself");
+
+    // The description file lies beside the map, under the map's name.
+    std::string description = options.map;
+    if (const auto dot = description.rfind('.'); dot != std::string::npos)
+        description.resize(dot);
+    description += ".ota";
+    std::vector<uint8_t> text;
+    if (std::error_code error; std::filesystem::is_regular_file(description, error))
+        text = read_file(description);
+    else if (auto archived = read_archived(archives, description))
+        text = std::move(*archived);
+    else
+        throw std::runtime_error(description + ": no such file on disk or in the archives");
+    tdf::OwnedDocument document;
+    if (!document.parse({reinterpret_cast<const char*>(text.data()), text.size()}))
+        throw std::runtime_error(description + ": cannot be parsed");
+    const char* kingdom =
+        tdf::find_value(tdf::find_child(document.root(), "GlobalHeader"), "kingdom");
+    if (kingdom == nullptr || *kingdom == 0)
+        throw std::runtime_error(description + ": names no kingdom");
+
+    const std::string palette_path = kingdoms::palette_path(kingdom);
+    const auto palette_bytes = read_archived(archives, palette_path);
+    if (!palette_bytes)
+        throw std::runtime_error(palette_path + ": not in the archives");
+    oa::present::MemoryReader memory{*palette_bytes};
+    auto stream = oa::present::memory_reader_stream(memory);
+    oa::present::PcxImage palette;
+    if (const auto status = oa::present::load_pcx_image(stream, palette);
+        status != oa::present::PcxStatus::ok)
+        throw std::runtime_error(palette_path + ": " + oa::present::pcx_status_text(status));
+
+    terrain::Surface surface;
+    surface.width = static_cast<uint32_t>(picture.width);
+    surface.height = static_cast<uint32_t>(picture.height);
+    surface.rgb.reserve(picture.pixels.size() * 3);
+    for (const uint8_t index : picture.pixels)
+        surface.rgb.insert(
+            surface.rgb.end(), palette.color_map + index * 3, palette.color_map + index * 3 + 3
+        );
+    write_png(surface, options.output);
+    std::cout << options.map << '\t' << kingdom << '\t' << surface.width << 'x' << surface.height
+              << " written\n";
+    return 0;
+}
+
 int run(const Options& options) {
     std::vector<oa::HpiArchive> archives;
     for (const auto& path : options.archives) {
@@ -165,6 +241,8 @@ int run(const Options& options) {
     } else {
         throw std::runtime_error(options.map + ": no such file on disk or in the archives");
     }
+    if (options.overview)
+        return run_overview(options, archives, map_bytes);
     const auto parsed = kingdoms::parse(map_bytes);
     if (!parsed.ok())
         throw std::runtime_error(options.map + ": " + parsed.error->message);

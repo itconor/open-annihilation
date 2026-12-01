@@ -82,7 +82,69 @@ constexpr std::size_t kTextureNameDigits = 8;
     return std::nullopt;
 }
 
+/// Reads a picture through a file reader.
+///
+/// @param file reader over the open map file
+/// @param at file offset of the picture; zero for none
+/// @param[out] picture receives the picture; left empty when none loads
+/// @return true when a picture loaded
+bool read_radar(const tnt::MapFileReader& file, uint32_t at, tnt::RadarPicture& picture) {
+    uint8_t extent[tnt::layout::minimap_header_bytes];
+    if (at == 0 || !file.read(file.context, at, extent, sizeof extent))
+        return false;
+    const uint32_t width = load_le32(extent + offsetof(MinimapHeader, width));
+    const uint32_t height = load_le32(extent + offsetof(MinimapHeader, height));
+    const uint64_t count = uint64_t{width} * height;
+    if (width > limit::minimap_dimension || height > limit::minimap_dimension ||
+        uint64_t{at} + sizeof extent + count > UINT32_MAX)
+        return false;
+    picture.pixels.resize(static_cast<std::size_t>(count));
+    if (!picture.pixels.empty() && !file.read(
+                                       file.context,
+                                       at + static_cast<uint32_t>(sizeof extent),
+                                       picture.pixels.data(),
+                                       static_cast<uint32_t>(picture.pixels.size())
+                                   )) {
+        picture = {};
+        return false;
+    }
+    picture.width = static_cast<int32_t>(width);
+    picture.height = static_cast<int32_t>(height);
+    return true;
+}
+
 } // namespace
+
+bool load_radar_picture(
+    const tnt::MapFileReader& file,
+    tnt::RadarPicture& picture,
+    int32_t* map_width,
+    int32_t* map_height
+) {
+    picture = {};
+    uint8_t bytes[layout::header_bytes];
+    if (file.read == nullptr || !file.read(file.context, 0, bytes, sizeof bytes))
+        return false;
+    const Header header = read_header(bytes);
+    if (header.id_version != version)
+        return false;
+    if (map_width != nullptr && map_height != nullptr) {
+        *map_width = static_cast<int32_t>(header.width);
+        *map_height = static_cast<int32_t>(header.height);
+    }
+    return read_radar(file, header.overview_offset, picture) ||
+           read_radar(file, header.minimap_offset, picture);
+}
+
+std::string palette_path(std::string_view kingdom) {
+    std::string path = "palettes/";
+    for (const char letter : kingdom)
+        path.push_back(
+            letter >= 'A' && letter <= 'Z' ? static_cast<char>(letter - 'A' + 'a') : letter
+        );
+    path += ".pcx";
+    return path;
+}
 
 bool is_kingdoms(std::span<const uint8_t> bytes) noexcept {
     return bytes.size() >= sizeof(uint32_t) && load_le32(bytes.data()) == version;

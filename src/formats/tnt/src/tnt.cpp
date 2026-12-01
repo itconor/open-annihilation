@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "oa/formats/tnt.hpp"
+#include "oa/formats/tnt_kingdoms.hpp"
 #include "oa/base/bytes.hpp"
 
 #include <algorithm>
@@ -350,9 +351,14 @@ bool load_radar_picture(
     const MapFileReader& file, RadarPicture& picture, int32_t* map_width, int32_t* map_height
 ) {
     picture = {};
+    // A TA: Kingdoms map has a shorter header of its own. The version is
+    // taken from the one read every map gets, so a Total Annihilation map
+    // is read exactly as before.
     uint8_t bytes[layout::header_bytes];
-    if (file.read == nullptr || !file.read(file.context, 0, bytes, sizeof bytes))
+    if (file.read == nullptr)
         return false;
+    if (!file.read(file.context, 0, bytes, sizeof bytes) || load_le32(bytes) == kingdoms::version)
+        return kingdoms::load_radar_picture(file, picture, map_width, map_height);
     const Header header = read_header(bytes);
     bool loaded = false;
     uint8_t extent[layout::minimap_header_bytes];

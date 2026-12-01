@@ -98,5 +98,15 @@ maps use 0xffff, 0xfffb and 0xfffc for such cells.
 
 Every map the game ships has a minimap of 126 by 126 followed at once by the
 larger picture, which ends the file; a zero offset is read as no picture. The
-palette either is drawn with is not part of the map. The limits are those
-above, with each picture at most 1024 per axis.
+limits are those above, with each picture at most 1024 per axis.
+
+The palette either picture is drawn with is not part of the map, and is not
+the game's main palette. The map's description file names its kingdom
+(`kingdom=taros;` in `GlobalHeader`), and the pictures index the 256 colours
+that close `palettes/<kingdom>.pcx` (`palette_path`). The game's maps name
+aramon, taros, veruna, zhon, creon, caves and volcano, in either case.
+
+`load_radar_picture` reads a Kingdoms map too: it hands a version 0x4000 file
+to `kingdoms::load_radar_picture`, which returns the larger picture, or the
+minimap when there is none. Its caller must colour the result with the
+kingdom's palette; the map previews do not yet, and still use the main one.
