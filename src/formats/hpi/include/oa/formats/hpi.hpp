@@ -803,6 +803,10 @@ struct DiscoveryPlan {
     /// roots, as for an install without discs: archives of disc_pattern there
     /// that did not mount yet mount last.
     bool folders_as_disc{};
+    /// The archive versions the groups mount. An archive of another version
+    /// is reported as failing to open. Version 1 alone is Total
+    /// Annihilation's; TA: Kingdoms writes version 2.
+    formats::hpi::ArchiveVersions archive_versions{formats::hpi::ArchiveVersions::v1};
     /// Folders of the store that mount only the archives their lists name.
     /// Every other file at the top of such a folder is taken out before the
     /// folders are merged by name, so it neither mounts nor takes the place
@@ -929,13 +933,23 @@ class AssetStore {
     /// when the archive cannot be opened or is invalid.
     ///
     /// @param archive host path of the archive
-    void mount(const std::filesystem::path& archive);
+    /// @param accepted the archive versions taken; version 1 alone unless given
+    void mount(
+        const std::filesystem::path& archive,
+        formats::hpi::ArchiveVersions accepted = formats::hpi::ArchiveVersions::v1
+    );
     /// Mounts one archive, reporting failure instead of throwing.
     ///
     /// @param archive host path of the archive
     /// @param[out] error receives the reason when not mounted, if not null
-    /// @return true when mounted; false for an invalid or already-mounted path
-    bool try_mount(const std::filesystem::path& archive, std::string* error = nullptr);
+    /// @param accepted the archive versions taken; version 1 alone unless given
+    /// @return true when mounted; false for an invalid or already-mounted
+    ///         path, or an archive of a version not accepted
+    bool try_mount(
+        const std::filesystem::path& archive,
+        std::string* error = nullptr,
+        formats::hpi::ArchiveVersions accepted = formats::hpi::ArchiveVersions::v1
+    );
     /// Scans the game directory and removable roots for archives, as the game does.
     ///
     /// Mounts that no longer open are dropped first. Then rev<version>.GP3,

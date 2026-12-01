@@ -10,8 +10,8 @@ core, SQSH payload transform and payload checksum produce exactly the bytes
 
 `oa::HpiArchive` accepts the `HAPI` marker and version `0x00010000`. Other HPI
 versions are rejected unless the code opening the archive asks for them (see
-[HPI version 2](#hpi-version-2)); the asset store never does, as 3.1c mounts
-version 1 only. The 20-byte little-endian header is plaintext. Its raw
+[HPI version 2](#hpi-version-2)); the asset store mounts version 1 alone
+unless told otherwise, as 3.1c does. The 20-byte little-endian header is plaintext. Its raw
 key byte is rotated left by two bits; every later encrypted byte is XORed with
 that key and the low byte of its absolute file position. A zero key leaves the
 archive plaintext.
@@ -64,7 +64,11 @@ error's code, archive offset and message; opening an archive still throws.
 
 TA: Kingdoms writes version `0x00020000`. `HpiArchive::open` reads it when
 called with `ArchiveVersions::v2` or `ArchiveVersions::any`; `version()` tells
-which was opened. Nothing in the asset store mounts one yet.
+which was opened. The asset store mounts one when `try_mount` or `mount` is
+given the version, or when a `DiscoveryPlan` names it in `archive_versions`.
+No plan the game plays with does: the game folder check mounts version 2
+archives only to tell a TA: Kingdoms folder from one with no game in it, and
+such a folder is not playable.
 
 Nothing in a version 2 archive is encrypted. The 32-byte little-endian header
 is the marker and version, then the archive offset and stored size of the

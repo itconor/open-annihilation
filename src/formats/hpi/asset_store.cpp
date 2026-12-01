@@ -1921,15 +1921,19 @@ bool AssetStore::is_mounted(const std::filesystem::path& archive) const {
     return false;
 }
 
-void AssetStore::mount(const std::filesystem::path& archive) {
+void AssetStore::mount(
+    const std::filesystem::path& archive, formats::hpi::ArchiveVersions accepted
+) {
     if (is_mounted(archive))
         return;
     std::string error;
-    if (!try_mount(archive, &error))
+    if (!try_mount(archive, &error, accepted))
         fail(error);
 }
 
-bool AssetStore::try_mount(const std::filesystem::path& archive, std::string* error) {
+bool AssetStore::try_mount(
+    const std::filesystem::path& archive, std::string* error, formats::hpi::ArchiveVersions accepted
+) {
     if (is_mounted(archive)) {
         if (error != nullptr)
             *error = "already mounted";
@@ -1947,7 +1951,7 @@ bool AssetStore::try_mount(const std::filesystem::path& archive, std::string* er
             *error = std::move(reason);
         return false;
     }
-    auto opened = HpiArchive::open(std::move(file));
+    auto opened = HpiArchive::open(std::move(file), accepted);
     if (!opened.ok()) {
         if (error != nullptr)
             *error = opened.error.message;
@@ -2019,7 +2023,7 @@ std::vector<DiscoveredArchive> AssetStore::discover(
                     item.path, false, {}, is_mounted(item.path), empty_file(item)
                 };
                 if (!outcome.already_mounted && !outcome.hiding)
-                    outcome.mounted = try_mount(item.path, &outcome.error);
+                    outcome.mounted = try_mount(item.path, &outcome.error, plan.archive_versions);
                 report.push_back(std::move(outcome));
                 if (report.back().mounted && --remaining == 0)
                     break;
@@ -2082,7 +2086,7 @@ std::vector<DiscoveredArchive> AssetStore::discover(
         // A named archive is opened even when empty: the profile asks for it.
         DiscoveredArchive outcome{found->path, false, {}, is_mounted(found->path), false};
         if (!outcome.already_mounted)
-            outcome.mounted = try_mount(found->path, &outcome.error);
+            outcome.mounted = try_mount(found->path, &outcome.error, plan.archive_versions);
         report.push_back(std::move(outcome));
     }
     scan(folders, plan.hpi_pattern, plan.hpi_limit);

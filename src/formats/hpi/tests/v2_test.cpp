@@ -16,7 +16,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -455,6 +458,93 @@ void refused_files() {
     }
 }
 
+/// A folder of its own under the system's temporary folder, removed with
+/// what it holds when the test is done.
+class Scratch {
+  public:
+
+    /// Makes the folder.
+    Scratch() {
+        path_ = std::filesystem::temp_directory_path() /
+                ("oa-hpi-v2-test-" + std::to_string(std::random_device{}()));
+        std::filesystem::create_directories(path_);
+    }
+
+    /// Removes the folder.
+    ~Scratch() {
+        std::error_code ignored;
+        std::filesystem::remove_all(path_, ignored);
+    }
+
+    Scratch(const Scratch&) = delete;
+    Scratch& operator=(const Scratch&) = delete;
+
+    /// Returns the folder.
+    [[nodiscard]] const std::filesystem::path& path() const noexcept { return path_; }
+
+  private:
+
+    std::filesystem::path path_;
+};
+
+/// A store's discovery mounts a version 2 archive only when its plan takes
+/// the version, and then serves its files as it serves any archive's.
+void mounted_in_a_store() {
+    const Scratch scratch;
+    {
+        const Bytes archive = sample(true);
+        std::ofstream file(scratch.path() / "data.hpi", std::ios::binary);
+        file.write(
+            reinterpret_cast<const char*>(archive.data()),
+            static_cast<std::streamsize>(archive.size())
+        );
+    }
+
+    // Total Annihilation's plan reports the archive as failing to open.
+    oa::AssetStore plain(scratch.path());
+    const auto refused = plain.discover(oa::DiscoveryPlan{});
+    CHECK(refused.size() == 1 && !refused[0].mounted && !refused[0].error.empty());
+    CHECK(plain.mount_paths().empty());
+    CHECK(!plain.try_mount(scratch.path() / "data.hpi"));
+
+    oa::DiscoveryPlan plan;
+    plan.archive_versions = ArchiveVersions::v2;
+    oa::AssetStore store(scratch.path());
+    const auto taken = store.discover(plan);
+    CHECK(taken.size() == 1 && taken[0].mounted && taken[0].error.empty());
+    CHECK(store.mount_paths().size() == 1);
+    if (store.mount_paths().size() != 1)
+        return;
+    CHECK(store.mounted(0).version() == oa::formats::hpi::VersionV2);
+    CHECK(store.file_size("big.bin") == big.size());
+    CHECK(store.read("units/knight.fbi").bytes == text("[UNITINFO]{name=Knight;}"));
+    CHECK(store.read("UNITS\\DEEP\\X").bytes == text("x"));
+    CHECK(!store.read_if_present("units/absent.fbi"));
+
+    // A file read through a handle, a piece at a time.
+    oa::ResourceFile* handle = store.open("big.bin");
+    CHECK(handle != nullptr);
+    if (handle != nullptr) {
+        CHECK(oa::AssetStore::archived(handle));
+        CHECK(oa::AssetStore::length(handle) == big.size());
+        Bytes read;
+        Bytes piece(5000);
+        for (;;) {
+            const int32_t count = oa::AssetStore::read(handle, piece);
+            if (count <= 0)
+                break;
+            read.insert(read.end(), piece.begin(), piece.begin() + count);
+        }
+        CHECK(read == big);
+        oa::AssetStore::close(handle);
+    }
+
+    // A store mounts one by name when told the version.
+    oa::AssetStore named(scratch.path());
+    CHECK(named.try_mount(scratch.path() / "data.hpi", nullptr, ArchiveVersions::any));
+    CHECK(named.read("readme.txt").bytes == text("stored as it is"));
+}
+
 } // namespace
 
 int main() {
@@ -465,6 +555,7 @@ int main() {
         refused_directories();
         refused_blocks();
         refused_files();
+        mounted_in_a_store();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "unexpected exception: %s\n", error.what());
         return 1;
