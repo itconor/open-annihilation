@@ -6,12 +6,12 @@
 // the pixels at its first and last places.
 
 struct Sample {
-    const char* name;
-    uint32_t width;
-    uint32_t height;
-    uint64_t hash;
-    uint8_t first[3];
-    uint8_t last[3];
+    const char* name{};
+    uint32_t width{};
+    uint32_t height{};
+    uint64_t hash{};
+    uint8_t first[3]{};
+    uint8_t last[3]{};
     std::vector<uint8_t> file;
 };
 
