@@ -52,6 +52,11 @@ constexpr std::string_view kWhatToChoose =
 constexpr std::string_view kNoArchives =
     "It holds no Total Annihilation archives (.hpi, .ufo, .ccx or rev31.gp3 files)";
 
+constexpr std::string_view kKingdomsSideData = "gamedata/sidedata.tdf";
+
+constexpr std::string_view kKingdomsFolder =
+    "It holds Total Annihilation: Kingdoms, which Open Annihilation cannot play yet.";
+
 constexpr std::string_view kNeedInstallation =
     "Open Annihilation needs your Total Annihilation installation.";
 
@@ -319,6 +324,22 @@ void discover_archives(
     take_mounted(root, probe, install);
 }
 
+// Looks for TA: Kingdoms in `root`: its archives are HPI version 2, which no
+// Total Annihilation plan mounts, and its sides are in gamedata/sidedata.tdf
+// as Total Annihilation's are. The archives found are recorded; none is
+// taken as an archive of the installation, which stays unusable.
+void find_kingdoms(const fs::path& root, GameInstall& install) {
+    oa::DiscoveryPlan plan;
+    plan.archive_versions = oa::formats::hpi::ArchiveVersions::v2;
+    plan.hpi_limit = -1;
+    oa::AssetStore probe(root);
+    (void)probe.discover(plan);
+    if (probe.file_size(kKingdomsSideData) == 0)
+        return;
+    const auto mounted = probe.mount_paths();
+    install.kingdoms_archives.assign(mounted.begin(), mounted.end());
+}
+
 // Takes `archive` as the only archive of the installation in `root`: the
 // demo's checked archive, whatever else its folder holds.
 void take_archive(const fs::path& root, const fs::path& archive, GameInstall& install) {
@@ -553,6 +574,8 @@ std::string describe_install_problem(const GameInstall& install) {
     }
     if (!install.folder)
         return "The folder does not exist.";
+    if (!install.kingdoms_archives.empty())
+        return std::string(kKingdomsFolder);
     if (install.archives.empty())
         return describe_archive_problem(install.demo);
     std::string text = "Its archives lack ";
@@ -611,6 +634,9 @@ GameInstall inspect_game_install(
     // system opens; that is the reason given, not a missing archive.
     install.problem = path_length_problem(root, file_name_room);
     if (!install.problem.empty())
+        return install;
+    find_kingdoms(root, install);
+    if (!install.kingdoms_archives.empty())
         return install;
     // A folder with no archives may hold the demo's installer; its unpacked
     // archive, checked, is the one archive mounted from the folder it was

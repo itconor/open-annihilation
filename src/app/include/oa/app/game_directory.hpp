@@ -96,6 +96,13 @@ struct GameInstall {
     /// The archives discovery skipped because they could not be mounted, in the order met;
     /// the error output names each too, as before.
     std::vector<SkippedArchive> skipped{};
+    /// The TA: Kingdoms archives the folder holds, in name order; empty
+    /// unless it is a Kingdoms installation: a folder with no Total
+    /// Annihilation archive whose version 2 archives hold
+    /// gamedata/sidedata.tdf. Open Annihilation does not play Kingdoms, so
+    /// such a folder is never usable; the list tells it from a folder with
+    /// no game in it.
+    std::vector<fs::path> kingdoms_archives{};
 };
 
 /// Runs the archive discovery on a folder and checks the resources the frontend opens first.
@@ -109,7 +116,9 @@ struct GameInstall {
 /// Total Annihilation demo (1997), whose archive is unpacked to `data_folder`
 /// or reused from there (set_up_demo()); that checked archive is then the
 /// only one taken, from the folder it lies in, whatever other archives the
-/// folder holds. An archive that fails to mount is reported on stderr and
+/// folder holds. That search is not made in a folder that holds
+/// TA: Kingdoms (GameInstall::kingdoms_archives), which is recognised and
+/// left unusable. An archive that fails to mount is reported on stderr and
 /// skipped and recorded in GameInstall::skipped. A named installation archive
 /// that is missing or cannot be opened is that, and also a profile error, so
 /// the folder is unusable. A non-empty `overlay` is

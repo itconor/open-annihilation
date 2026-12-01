@@ -1455,6 +1455,100 @@ std::vector<uint8_t> archive_of(std::initializer_list<const char*> names) {
     return oa::write_hpi(files);
 }
 
+/// Builds an HPI version 2 archive, as TA: Kingdoms writes them, of one
+/// stored file in one directory, its blocks stored plain.
+///
+/// @param directory name of the directory
+/// @param file name of the file in it
+/// @return the archive
+std::vector<uint8_t> kingdoms_archive_of(std::string_view directory, std::string_view file) {
+    constexpr std::size_t header_bytes = 32;
+    constexpr std::size_t directory_record = 20;
+    constexpr std::size_t file_record = 24;
+    const auto put = [](std::vector<uint8_t>& bytes, std::size_t at, std::size_t value) {
+        for (std::size_t i = 0; i < 4; ++i)
+            bytes[at + i] = static_cast<uint8_t>(value >> (8U * i));
+    };
+    // Names: the root's empty name, the directory's, the file's.
+    std::vector<uint8_t> names{0};
+    const std::size_t directory_name = names.size();
+    names.insert(names.end(), directory.begin(), directory.end());
+    names.push_back(0);
+    const std::size_t file_name = names.size();
+    names.insert(names.end(), file.begin(), file.end());
+    names.push_back(0);
+    // Records: the root, its one directory, that directory's one file.
+    std::vector<uint8_t> records(2 * directory_record + file_record);
+    put(records, 4, directory_record);
+    put(records, 8, 1);
+    put(records, 12, directory_record);
+    put(records, directory_record, directory_name);
+    put(records, directory_record + 4, 2 * directory_record);
+    put(records, directory_record + 12, 2 * directory_record);
+    put(records, directory_record + 16, 1);
+    put(records, 2 * directory_record, file_name);
+    put(records, 2 * directory_record + 4, header_bytes);
+    put(records, 2 * directory_record + 8, 2);
+    std::vector<uint8_t> archive(header_bytes);
+    archive.push_back('T');
+    archive.push_back('K');
+    put(archive, 0, oa::formats::hpi::HeaderMarker);
+    put(archive, 4, oa::formats::hpi::VersionV2);
+    put(archive, 8, archive.size());
+    put(archive, 12, records.size());
+    archive.insert(archive.end(), records.begin(), records.end());
+    put(archive, 16, archive.size());
+    put(archive, 20, names.size());
+    archive.insert(archive.end(), names.begin(), names.end());
+    put(archive, 24, header_bytes);
+    return archive;
+}
+
+/// A folder that holds TA: Kingdoms is told from one with no game in it,
+/// and neither is usable.
+void check_kingdoms(const fs::path& temporary) {
+    const auto folder = temporary / "kingdoms";
+    fs::create_directories(folder);
+    write_file(folder / "data.hpi", kingdoms_archive_of("gamedata", "sidedata.tdf"));
+    write_file(folder / "terrain.hpi", kingdoms_archive_of("terrain", "00000001.jpg"));
+    const auto install = inspect_game_install(folder);
+    expect(!usable(install) && install.archives.empty(), "a Kingdoms folder is not usable");
+    expect(install.kingdoms_archives.size() == 2, "a Kingdoms folder's archives are found");
+    expect(
+        install.demo.outcome == DemoOutcome::not_searched,
+        "a Kingdoms folder is not searched for the demo"
+    );
+    expect(
+        describe_install_problem(install) ==
+            "It holds Total Annihilation: Kingdoms, which Open Annihilation cannot play yet.",
+        "a Kingdoms folder is named as one"
+    );
+
+    // Version 2 archives without the sides file are not a Kingdoms game.
+    const auto stray = temporary / "stray version 2";
+    fs::create_directories(stray);
+    write_file(stray / "terrain.hpi", kingdoms_archive_of("terrain", "00000001.jpg"));
+    const auto other = inspect_game_install(stray);
+    expect(other.kingdoms_archives.empty() && !usable(other), "a stray archive is no game");
+
+    // A Total Annihilation folder is not looked at for Kingdoms.
+    const auto both = temporary / "both";
+    fs::create_directories(both);
+    write_file(
+        both / "totala1.hpi",
+        archive_of(
+            {"guis/mainmenu.gui",
+             "palettes/palette.pal",
+             "gamedata/sidedata.tdf",
+             "gamedata/sound.tdf"}
+        )
+    );
+    write_file(both / "data.hpi", kingdoms_archive_of("gamedata", "sidedata.tdf"));
+    const auto mixed = inspect_game_install(both);
+    expect(usable(mixed) && mixed.kingdoms_archives.empty(), "Total Annihilation comes first");
+    expect(!mixed.skipped.empty(), "its version 2 archive is skipped");
+}
+
 void check_installs(const fs::path& temporary) {
 #if defined(_WIN32)
     // The asset store names files through the ANSI code page on Windows.
@@ -2024,6 +2118,7 @@ int main(int argc, char** argv) {
     check_environment();
     try {
         check_installs(temporary);
+        check_kingdoms(temporary);
         check_skipped_and_overlay(temporary);
         check_hiding_archives(temporary);
         check_mod_folders(temporary);
