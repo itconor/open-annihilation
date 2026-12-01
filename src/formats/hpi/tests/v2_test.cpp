@@ -111,6 +111,8 @@ struct File {
     std::string name;
     Bytes bytes;
     bool compressed = false;
+    // The record's date word.
+    uint32_t date = 0;
 };
 
 struct Dir {
@@ -156,6 +158,7 @@ struct Builder {
             put32(
                 directory, entry + 12, file.compressed ? static_cast<uint32_t>(stored.size()) : 0
             );
+            put32(directory, entry + 16, file.date);
             data.insert(data.end(), stored.begin(), stored.end());
         }
         for (std::size_t i = 0; i < dir.dirs.size(); ++i)
@@ -545,6 +548,81 @@ void mounted_in_a_store() {
     CHECK(named.read("readme.txt").bytes == text("stored as it is"));
 }
 
+/// Writes a version 2 archive of one tree to a file.
+void write_archive(const std::filesystem::path& path, const Dir& tree) {
+    Builder builder;
+    builder.lay_out(tree, 0);
+    const Bytes archive = builder.finish(true);
+    std::ofstream file(path, std::ios::binary);
+    file.write(
+        reinterpret_cast<const char*>(archive.data()), static_cast<std::streamsize>(archive.size())
+    );
+}
+
+/// Of the archives that hold a file, the first mounted serves it unless the
+/// store is told the newest record wins; then the record's date decides and
+/// a tie stays with the first mounted.
+void newest_file_wins() {
+    const Scratch scratch;
+    const auto tree = [](std::string_view who, uint32_t unit, uint32_t tied, uint32_t only) {
+        const std::string name(who);
+        return Dir{
+            "",
+            {File{"tied.txt", text("tied " + name), false, tied}},
+            {Dir{
+                "units",
+                {File{"knight.fbi", text("knight " + name), true, unit},
+                 File{"only-" + name + ".fbi", text("only " + name), false, only}},
+                {}
+            }}
+        };
+    };
+    // a.hpi mounts first: its copy of the unit is the older one.
+    write_archive(scratch.path() / "a.hpi", tree("a", 100, 500, 900));
+    write_archive(scratch.path() / "b.hpi", tree("b", 0x90000000U, 500, 1));
+    write_archive(scratch.path() / "c.hpi", tree("c", 300, 499, 1));
+
+    oa::DiscoveryPlan plan;
+    plan.archive_versions = ArchiveVersions::v2;
+    oa::AssetStore first(scratch.path());
+    (void)first.discover(plan);
+    CHECK(first.mount_paths().size() == 3);
+    CHECK(first.archive_precedence() == oa::ArchivePrecedence::first_mounted);
+    CHECK(first.read("units/knight.fbi").bytes == text("knight a"));
+    CHECK(first.read("tied.txt").bytes == text("tied a"));
+
+    plan.precedence = oa::ArchivePrecedence::newest_file;
+    oa::AssetStore newest(scratch.path());
+    (void)newest.discover(plan);
+    CHECK(newest.archive_precedence() == oa::ArchivePrecedence::newest_file);
+    // The dates compare unsigned: one past 2038 is the newest.
+    CHECK(newest.read("units/knight.fbi").bytes == text("knight b"));
+    CHECK(newest.read("units/knight.fbi").source.filename() == "b.hpi");
+    CHECK(newest.provider("units/knight.fbi").path.filename() == "b.hpi");
+    CHECK(newest.file_size("units/knight.fbi") == text("knight b").size());
+    CHECK(newest.read("tied.txt").bytes == text("tied a"));
+    CHECK(newest.read("units/only-c.fbi").bytes == text("only c"));
+    oa::ResourceFile* handle = newest.open("UNITS\\KNIGHT.FBI");
+    CHECK(handle != nullptr);
+    if (handle != nullptr) {
+        Bytes read(64);
+        const int32_t count = oa::AssetStore::read(handle, read);
+        read.resize(count > 0 ? static_cast<std::size_t>(count) : 0);
+        CHECK(read == text("knight b"));
+        oa::AssetStore::close(handle);
+    }
+    // A loose file still comes before every archive.
+    std::filesystem::create_directories(scratch.path() / "units");
+    std::ofstream(scratch.path() / "units" / "knight.fbi") << "knight loose";
+    oa::AssetStore loose(scratch.path());
+    (void)loose.discover(plan);
+    CHECK(loose.read("units/knight.fbi").bytes == text("knight loose"));
+
+    // The rule can be changed on a store already mounted.
+    newest.set_archive_precedence(oa::ArchivePrecedence::first_mounted);
+    CHECK(newest.read("units/knight.fbi").bytes == text("knight a"));
+}
+
 } // namespace
 
 int main() {
@@ -556,6 +634,7 @@ int main() {
         refused_blocks();
         refused_files();
         mounted_in_a_store();
+        newest_file_wins();
     } catch (const std::exception& error) {
         std::fprintf(stderr, "unexpected exception: %s\n", error.what());
         return 1;

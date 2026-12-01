@@ -66,6 +66,15 @@ TA: Kingdoms writes version `0x00020000`. `HpiArchive::open` reads it when
 called with `ArchiveVersions::v2` or `ArchiveVersions::any`; `version()` tells
 which was opened. The asset store mounts one when `try_mount` or `mount` is
 given the version, or when a `DiscoveryPlan` names it in `archive_versions`.
+A version 2 file record carries a date, kept as `ArchiveNode::date`. TA:
+Kingdoms serves a file several archives of the game folder hold from the
+archive whose record is dated latest, the first mounted of those that tie,
+and a loose file before any archive; `ArchivePrecedence::newest_file`
+(`DiscoveryPlan::precedence`, `AssetStore::set_archive_precedence`) is that
+rule for reads, opens and provider queries. Listings still give every
+archive's entry in mount order. The game also keeps archives on a CD behind
+those of the folder; the store does not tell the two apart.
+
 No plan the game plays with does: the game folder check mounts version 2
 archives only to tell a TA: Kingdoms folder from one with no game in it, and
 such a folder is not playable.

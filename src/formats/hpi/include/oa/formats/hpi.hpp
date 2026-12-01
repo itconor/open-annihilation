@@ -301,6 +301,9 @@ struct ArchiveNode {
     // Version 2 files: the bytes the file's one chunk occupies, zero for a
     // stored file. Always zero in a version 1 archive.
     uint32_t stored_size{};
+    // Version 2 files: the record's date, seconds since 1970 as the packer
+    // wrote it. Always zero in a version 1 archive.
+    uint32_t date{};
     // Directories: children occupy nodes[first_child, first_child + child_count).
     uint32_t first_child{};
     uint32_t child_count{};
@@ -742,6 +745,16 @@ struct Provider {
 /// @return true when they name one archive
 [[nodiscard]] bool same_archive_file_name(std::string_view left, std::string_view right);
 
+/// Which archive serves a file that more than one mounted archive holds.
+enum class ArchivePrecedence : uint8_t {
+    /// The archive mounted first: Total Annihilation's rule.
+    first_mounted,
+    /// The archive whose record of the file carries the newest date
+    /// (ArchiveNode::date), the first mounted of those that tie: the rule
+    /// of TA: Kingdoms for the archives of the game folder.
+    newest_file,
+};
+
 // Mount outcome for one archive candidate during discovery.
 struct DiscoveredArchive {
     std::filesystem::path path;
@@ -807,6 +820,9 @@ struct DiscoveryPlan {
     /// is reported as failing to open. Version 1 alone is Total
     /// Annihilation's; TA: Kingdoms writes version 2.
     formats::hpi::ArchiveVersions archive_versions{formats::hpi::ArchiveVersions::v1};
+    /// Which archive serves a file several hold; the store keeps the rule
+    /// after discovery (AssetStore::set_archive_precedence).
+    ArchivePrecedence precedence{ArchivePrecedence::first_mounted};
     /// Folders of the store that mount only the archives their lists name.
     /// Every other file at the top of such a folder is taken out before the
     /// folders are merged by name, so it neither mounts nor takes the place
@@ -927,6 +943,18 @@ class AssetStore {
     AssetStore(const AssetStore&) = delete;
     AssetStore& operator=(const AssetStore&) = delete;
 
+    /// Sets which archive serves a file that several mounted archives hold.
+    ///
+    /// It decides what a read, an open and a provider query return. A
+    /// listing (find) still gives every archive's entry, in mount order.
+    /// discover() sets it from its plan.
+    ///
+    /// @param precedence the rule; first_mounted until set
+    void set_archive_precedence(ArchivePrecedence precedence) noexcept;
+    /// Returns which archive serves a file that several hold.
+    ///
+    /// @return the rule in force
+    [[nodiscard]] ArchivePrecedence archive_precedence() const noexcept;
     /// Mounts one archive after the existing mounts.
     ///
     /// A path already mounted (case-insensitive full path) is ignored. Throws
@@ -1451,7 +1479,9 @@ class AssetStore {
         uint32_t node{};
     };
 
-    /// Finds the first mount holding a resource as a file.
+    /// Finds the mount that serves a resource as a file: the first holding
+    /// it, or under ArchivePrecedence::newest_file the one whose record of
+    /// it is dated latest, the first of those that tie.
     ///
     /// A directory of that name sends the search on to the next mount.
     ///
@@ -1525,6 +1555,7 @@ class AssetStore {
     LookupObserver observer_{};
     std::vector<Mount> mounts_;
     std::vector<std::filesystem::path> mount_paths_;
+    ArchivePrecedence precedence_{ArchivePrecedence::first_mounted};
     // Folder listings kept by loose-file lookups; null in a moved-from store.
     struct LooseIndex;
     std::unique_ptr<LooseIndex> loose_index_;

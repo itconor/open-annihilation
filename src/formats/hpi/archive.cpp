@@ -560,6 +560,7 @@ struct HpiArchive::Impl {
             node.data_offset = load_le32(entry + offsetof(FileV2, offset));
             node.size = load_le32(entry + offsetof(FileV2, size));
             node.stored_size = load_le32(entry + offsetof(FileV2, stored_size));
+            node.date = load_le32(entry + offsetof(FileV2, date));
             // The chunk's own header names its method; any nonzero value
             // here marks the file as compressed.
             node.compression = node.stored_size == 0 ? formats::hpi::CompressionNone

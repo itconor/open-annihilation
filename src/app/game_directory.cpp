@@ -332,6 +332,7 @@ void find_kingdoms(const fs::path& root, GameInstall& install) {
     oa::DiscoveryPlan plan;
     plan.archive_versions = oa::formats::hpi::ArchiveVersions::v2;
     plan.hpi_limit = -1;
+    plan.precedence = oa::ArchivePrecedence::newest_file;
     oa::AssetStore probe(root);
     (void)probe.discover(plan);
     if (probe.file_size(kKingdomsSideData) == 0)

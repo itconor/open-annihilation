@@ -1991,6 +1991,7 @@ std::vector<DiscoveredArchive> AssetStore::discover(
     const DiscoveryPlan& plan, std::span<const std::filesystem::path> removable_roots
 ) {
     drop_vanished_mounts();
+    precedence_ = plan.precedence;
     std::vector<DiscoveredArchive> report;
     // A listed name is pulled out of every group and mounted later, in the
     // list's order. An empty list pulls nothing, so the groups scan as before.
@@ -2257,15 +2258,34 @@ AssetStore::loose_path_listed_in(std::size_t root, const std::string& key) const
 
 std::optional<AssetStore::ArchivedNode>
 AssetStore::archived_node(std::string_view resource, const std::filesystem::path* skipped) const {
+    std::optional<ArchivedNode> best;
+    uint32_t best_date = 0;
     for (std::size_t index = 0; index < mounts_.size(); ++index) {
         const auto& mounted = mounts_[index];
         if (skipped != nullptr && mounted.path == *skipped)
             continue;
         const auto node = mounted.archive.lookup(resource);
-        if (node && !mounted.archive.nodes()[*node].directory())
+        if (!node || mounted.archive.nodes()[*node].directory())
+            continue;
+        if (precedence_ == ArchivePrecedence::first_mounted)
             return ArchivedNode{index, *node};
+        // The newest record wins; one no newer than the best so far loses,
+        // so the first mounted of a tie is kept.
+        const uint32_t date = mounted.archive.nodes()[*node].date;
+        if (!best || date > best_date) {
+            best = ArchivedNode{index, *node};
+            best_date = date;
+        }
     }
-    return std::nullopt;
+    return best;
+}
+
+void AssetStore::set_archive_precedence(ArchivePrecedence precedence) noexcept {
+    precedence_ = precedence;
+}
+
+ArchivePrecedence AssetStore::archive_precedence() const noexcept {
+    return precedence_;
 }
 
 std::optional<AssetData> AssetStore::read_present_skipping(
@@ -2752,15 +2772,13 @@ ResourceFile* AssetStore::open(std::string_view resource) const {
         }
         delete file;
     }
-    for (const auto& mounted : mounts_) {
-        const auto node = mounted.archive.lookup(resource);
-        if (!node || mounted.archive.nodes()[*node].directory())
-            continue;
+    if (const auto found = archived_node(resource, nullptr)) {
+        const auto& mounted = mounts_[found->mount];
         auto* file = new ResourceFile;
         file->archive = &mounted.archive;
         file->archive_path = &mounted.path;
-        file->node = *node;
-        file->size = mounted.archive.nodes()[*node].size;
+        file->node = found->node;
+        file->size = mounted.archive.nodes()[found->node].size;
         return file;
     }
     if (const auto layer = pack_layer_snapshot()) {
